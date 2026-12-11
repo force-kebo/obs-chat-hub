@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Panel Kontrol</title>
+  <link rel="stylesheet" href="/skin/panel.css">
+</head>
+<body>
+  <header>
+    <h1>Panel Kontrol</h1>
+    <span id="ws-state" class="pill off">WS terputus</span>
+    <span id="save-state" class="pill" hidden></span>
+  </header>
+
+  <details class="sec" open>
+    <summary>URL untuk OBS</summary>
+    <div class="urlrow"><span>Panel (Custom Browser Dock)</span><input readonly id="url-panel" aria-label="URL panel"></div>
+    <div class="urlrow"><span>Chat (Browser Source)</span><select id="theme-chat" aria-label="Tema chat"></select><input readonly id="url-chat" aria-label="URL overlay chat"></div>
+    <div class="urlrow"><span>Alert + suara (Browser Source)</span><select id="theme-alerts" aria-label="Tema alert"></select><input readonly id="url-alerts" aria-label="URL overlay alert"></div>
+    <p class="hint">Klik kotak URL untuk memilih semuanya, salin dengan Ctrl+C, lalu tempel di OBS. Tema milik Anda ada di folder data\themes; tema bawaan di skin\themes.</p>
+    <button type="button" id="themes-reload" class="btn small">Muat ulang daftar tema</button>
+  </details>
+
+  <details class="sec" open>
+    <summary>Koneksi</summary>
+    <form class="conn" data-platform="youtube" autocomplete="off">
+      <div class="conn-head"><span class="dot" data-dot="youtube"></span><strong class="c-youtube">YouTube</strong><span class="state" data-state="youtube">Terputus</span></div>
+      <div class="conn-row">
+        <input name="input" placeholder="URL atau Video ID" spellcheck="false" aria-label="URL atau Video ID YouTube">
+        <button type="submit" class="btn primary">Connect</button>
+        <button type="button" class="btn" data-disconnect>Disconnect</button>
+      </div>
+      <div class="detail" data-detail="youtube"></div>
+    </form>
+    <form class="conn" data-platform="tiktok" autocomplete="off">
+      <div class="conn-head"><span class="dot" data-dot="tiktok"></span><strong class="c-tiktok">TikTok</strong><span class="state" data-state="tiktok">Terputus</span></div>
+      <div class="conn-row">
+        <input name="input" placeholder="@username" spellcheck="false" aria-label="Username TikTok">
+        <button type="submit" class="btn primary">Connect</button>
+        <button type="button" class="btn" data-disconnect>Disconnect</button>
+      </div>
+      <div class="detail" data-detail="tiktok"></div>
+    </form>
+    <form class="conn" data-platform="twitch" autocomplete="off">
+      <div class="conn-head"><span class="dot" data-dot="twitch"></span><strong class="c-twitch">Twitch</strong><span class="state" data-state="twitch">Terputus</span></div>
+      <div class="conn-row">
+        <input name="input" placeholder="nama channel" spellcheck="false" aria-label="Nama channel Twitch">
+        <button type="submit" class="btn primary">Connect</button>
+        <button type="button" class="btn" data-disconnect>Disconnect</button>
+      </div>
+      <div class="detail" data-detail="twitch"></div>
+    </form>
+  </details>
+
+  <details class="sec" open>
+    <summary>Soundboard</summary>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="sb-enabled"> Aktif</label>
+      <button type="button" id="sb-stop" class="btn danger">Stop / Cut</button>
+    </div>
+    <div class="row">
+      <label class="grow">Volume <input type="range" id="sb-volume" min="0" max="100" step="1"></label>
+      <span id="sb-volume-label" class="muted">80%</span>
+    </div>
+    <div class="row two">
+      <label>Cooldown global (detik) <input type="number" id="sb-cd-global" min="0" max="3600" step="1"></label>
+      <label>Cooldown per-user (detik) <input type="number" id="sb-cd-user" min="0" max="3600" step="1"></label>
+    </div>
+
+    <h3>Command</h3>
+    <div id="commands"></div>
+    <button type="button" id="cmd-add" class="btn">+ Command</button>
+
+    <h3>Pustaka suara</h3>
+    <div class="row">
+      <input type="file" id="sound-file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg">
+      <button type="button" id="sound-upload" class="btn primary">Upload</button>
+    </div>
+    <div id="sound-msg" class="detail"></div>
+    <div id="sound-list" class="list"></div>
+
+    <h3>URL audio (domain whitelist)</h3>
+    <textarea id="domains" rows="2" spellcheck="false" aria-label="Domain whitelist, satu per baris"></textarea>
+    <div class="row">
+      <input id="url-test" placeholder="https://www.myinstants.com/media/sounds/..." spellcheck="false">
+      <button type="button" id="url-test-btn" class="btn">Tes URL</button>
+    </div>
+    <p class="hint">Suara dimainkan oleh halaman alerts.html (pasang sebagai Browser Source di OBS). Hanya file hasil upload atau URL dari domain whitelist yang diizinkan.</p>
+  </details>
+
+  <details class="sec">
+    <summary>Akses command</summary>
+    <div class="acc" data-access="youtube"><strong class="c-youtube">YouTube</strong>
+      <select data-field="mode"><option value="off">Off</option><option value="supporter">Member / supporter</option><option value="all">Semua chat</option></select>
+      <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
+    <div class="acc" data-access="tiktok"><strong class="c-tiktok">TikTok</strong>
+      <select data-field="mode"><option value="off">Off</option><option value="supporter">Follow + Gift</option><option value="all">Semua chat</option></select>
+      <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
+    <div class="acc" data-access="twitch"><strong class="c-twitch">Twitch</strong>
+      <select data-field="mode"><option value="off">Off</option><option value="supporter">Sub / supporter</option><option value="all">Semua chat</option></select>
+      <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
+    <label class="check"><input type="checkbox" id="acc-mods"> Moderator selalu boleh</label>
+    <p class="hint">Strict: hanya yang terbukti supporter. Fallback: selama belum ada satu pun data supporter di sesi ini, semua chat boleh; setelah itu berlaku Strict. Owner selalu boleh, kecuali mode Off.</p>
+  </details>
+
+  <details class="sec">
+    <summary>Alert</summary>
+    <label class="check"><input type="checkbox" id="al-enabled"> Alert aktif</label>
+    <div class="row wrap">
+      <label class="check"><input type="checkbox" data-alert="sub"> Sub</label>
+      <label class="check"><input type="checkbox" data-alert="follow"> Follow</label>
+      <label class="check"><input type="checkbox" data-alert="gift"> Gift</label>
+      <label class="check"><input type="checkbox" data-alert="super_chat"> Super Chat</label>
+      <label class="check"><input type="checkbox" data-alert="bits"> Bits</label>
+    </div>
+  </details>
+
+  <details class="sec">
+    <summary>Sesi supporter</summary>
+    <div id="session" class="muted"></div>
+    <button type="button" id="session-reset" class="btn">Reset sesi</button>
+  </details>
+
+  <section class="tts">
+    <button id="tts-toggle" class="btn" aria-pressed="false">TTS: OFF</button>
+    <button id="tts-skip" class="btn">Skip TTS</button>
+    <span id="tts-queue" class="muted">Antrean: 0</span>
+  </section>
+
+  <main id="chat" aria-live="polite"></main>
+
+  <script src="/skin/common.js"></script>
+  <script src="/skin/panel.js"></script>
+</body>
+</html>

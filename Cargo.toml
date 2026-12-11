@@ -1,0 +1,24 @@
+# obs-chat-hub v0.3.0
+[package]
+name = "obs-chat-hub"
+version = "0.3.0"
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+youtube_chat = "0.2.2"
+piratetok-live-rs = "0.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

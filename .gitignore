@@ -1,0 +1,10 @@
+# obs-chat-hub - jangan masukkan build, data pengguna, atau aset berhak cipta ke repo
+/target/
+/data/*
+!/data/.gitkeep
+*.jsonl
+*.part
+*.tmp
+.vs/
+.vscode/
+/dist/

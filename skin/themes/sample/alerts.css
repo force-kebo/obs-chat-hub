@@ -1,0 +1,109 @@
+/* Tema "sample" - alerts.css - obs-chat-hub v0.3.0
+   Titik awal untuk membuat tema alert sendiri. Struktur HTML yang dibuat aplikasi:
+
+   #stage
+     .alert  .alert--sub | --follow | --gift | --super_chat | --bits      (satu kartu tampil sekaligus)
+       .alert-head
+         .alert-icon         (opsional, dari theme.js -> alertIcons)
+         .alert-kind         (label jenis, dari theme.js -> alertLabels)
+         .alert-platform     (nama platform sebagai teks)
+       .alert-name
+       .alert-detail         (nominal / nama gift / tier / jumlah bits)
+       .alert-msg            (pesan + emote; disembunyikan jika kosong)
+
+   Gambar atau GIF latar: letakkan di folder tema ini, lalu panggil dengan url(...) relatif ke
+   file CSS, mis. .alert--gift { background-image: url("gift.gif"); }. */
+:root {
+  --sub: #5b8cff;
+  --follow: #ff6b9a;
+  --gift: #ffb020;
+  --gold: #ffd54a;
+  --font: "Segoe UI", system-ui, Roboto, sans-serif;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+#stage {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  width: 560px;
+  font-family: var(--font);
+}
+
+.alert {
+  --accent: var(--sub);
+  padding: 14px 18px;
+  background: rgba(14, 16, 24, 0.86);
+  border-left: 5px solid var(--accent);
+  border-radius: 8px;
+  color: #ffffff;
+  animation: alert-in 0.35s ease-out both;
+  will-change: transform, opacity;
+}
+.alert.out { animation: alert-out 0.45s ease-in both; }
+
+.alert--sub        { --accent: var(--sub); }
+.alert--follow     { --accent: var(--follow); }
+.alert--gift       { --accent: var(--gift); }
+.alert--super_chat { --accent: var(--gold); }
+.alert--bits       { --accent: var(--gold); }
+
+.alert-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.alert-icon { display: inline-flex; color: var(--accent); }
+.alert-kind { font-weight: 700; color: var(--accent); }
+.alert-platform { color: rgba(255, 255, 255, 0.55); }
+
+.alert-name {
+  margin-top: 4px;
+  font-size: 28px;
+  font-weight: 700;
+  word-break: break-word;
+}
+.alert-detail {
+  margin-top: 2px;
+  font-size: 20px;
+  color: var(--accent);
+  word-break: break-word;
+}
+.alert-msg {
+  margin-top: 8px;
+  font-size: 20px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.92);
+  word-break: break-word;
+}
+.alert-msg:empty { display: none; }
+
+.chat-emoji {
+  display: inline-block;
+  height: 1.4em;
+  width: auto;
+  vertical-align: middle;
+  margin: 0 2px;
+}
+
+@keyframes alert-in {
+  from { opacity: 0; transform: translateY(-14px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes alert-out {
+  to { opacity: 0; transform: translateY(-14px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .alert, .alert.out { animation-duration: 0.01s; }
+}
