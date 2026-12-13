@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.2.0 - konektor YouTube Live (crate `youtube_chat`, polling continuation chat).
+//! obs-chat-hub v0.3.5 - konektor YouTube Live (crate `youtube_chat`, polling continuation chat).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,11 +8,12 @@ use tokio_util::sync::CancellationToken;
 use youtube_chat::item::{ChatItem, MessageItem};
 use youtube_chat::live_chat::LiveChatClientBuilder;
 
-use super::StatusHandle;
+use super::{http_client, StatusHandle};
 use crate::cache::Reason;
 use crate::hub::{Hub, Inbound, Sender};
 use crate::models::{AlertEvent, AlertKind, ChatMessage, MessagePart, Platform};
 
+const WATCH_URL: &str = "https://www.youtube.com/watch?v=";
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// Jumlah poll gagal berturut-turut sebelum sesi dianggap putus.
 const MAX_CONSECUTIVE_ERRORS: u32 = 5;
@@ -63,6 +64,184 @@ pub fn parse_video_id(input: &str) -> Result<String, String> {
     }
 }
 
+/// Emoji kustom channel: ditandai YouTube (`isCustomEmoji`), atau tanpa penanda tetapi punya gambar dan
+/// kodenya berbentuk shortcut (mis. ":nama:"), sehingga jelas bukan karakter unicode.
+fn is_custom_emoji(flag: Option<bool>, name: &str, has_image: bool) -> bool {
+    flag == Some(true) || (flag.is_none() && has_image && name.chars().any(|c| c.is_ascii_alphanumeric()))
+}
+
+/// YouTube memberi thumbnail terkecil (sekitar 24 px) yang terlihat buram di layar tajam.
+/// Untuk CDN `ggpht.com`, ukuran pada URL (`=w24-h24-...`) dinaikkan menjadi 64 px.
+fn upscale_thumbnail(url: &str) -> String {
+    if !url.contains("ggpht.com/") {
+        return url.to_string();
+    }
+    let Some(i) = url.find("=w") else { return url.to_string() };
+    let rest = &url[i + 2..];
+    let w_len = rest.chars().take_while(char::is_ascii_digit).count();
+    let Some(h_part) = rest[w_len..].strip_prefix("-h") else { return url.to_string() };
+    let h_len = h_part.chars().take_while(char::is_ascii_digit).count();
+    if w_len == 0 || h_len == 0 {
+        return url.to_string();
+    }
+    let (w, h): (u32, u32) = match (rest[..w_len].parse(), h_part[..h_len].parse()) {
+        (Ok(w), Ok(h)) => (w, h),
+        _ => return url.to_string(),
+    };
+    if w > 48 || h > 48 {
+        return url.to_string();
+    }
+    format!("{}=w64-h64{}", &url[..i], &h_part[h_len..])
+}
+
+// ---------- Penonton aktif (polling halaman watch) ----------
+
+/// Objek JSON yang dimulai pada `s` (setelah `:` dan spasi), dengan pencocokan kurung yang sadar string.
+fn json_object_at(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i] == b':' || bytes[i].is_ascii_whitespace()) {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    let begin = i;
+    let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+    for (off, &b) in bytes[begin..].iter().enumerate().take(30_000) {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&s[begin..begin + off + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn number_field(obj: &str, key: &str) -> Option<u64> {
+    let pat = format!("\"{key}\"");
+    let i = obj.find(&pat)?;
+    let rest = obj[i + pat.len()..].trim_start().strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"').unwrap_or(rest);
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Angka berformat lokal ("1,234", "1.234", "1 234"). Singkatan ("1,2K", "1,5 rb") ditolak
+/// karena tidak eksak.
+fn parse_grouped_number(s: &str) -> Option<u64> {
+    let run: String = s.trim_start().chars().take_while(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | '\u{a0}' | '\u{202f}')).collect();
+    if run.is_empty() {
+        return None;
+    }
+    let tail = s.trim_start()[run.len()..].chars().next();
+    if tail.is_some_and(|c| c.is_alphabetic()) {
+        return None;
+    }
+    let groups: Vec<&str> = run.split(|c: char| !c.is_ascii_digit()).collect();
+    let valid = !groups[0].is_empty()
+        && groups[0].len() <= 3
+        && groups[1..].iter().all(|g| g.len() == 3)
+        && groups.iter().all(|g| g.chars().all(|c| c.is_ascii_digit()));
+    if !valid {
+        return None;
+    }
+    groups.concat().parse().ok()
+}
+
+/// Nilai boolean `true` untuk kunci tertentu, toleran terhadap spasi (`"isLive": true`).
+fn bool_true(obj: &str, key: &str) -> bool {
+    let pat = format!("\"{key}\"");
+    obj.find(&pat)
+        .and_then(|i| obj[i + pat.len()..].trim_start().strip_prefix(':'))
+        .is_some_and(|r| r.trim_start().starts_with("true"))
+}
+
+/// Nilai string pertama untuk kunci tertentu (tanpa memproses escape; cukup untuk angka).
+fn string_field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{key}\"");
+    let i = s.find(&pat)?;
+    let rest = s[i + pat.len()..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    Some(&rest[..rest.find('"').unwrap_or(rest.len())])
+}
+
+fn view_count_text(obj: &str) -> Option<u64> {
+    let i = obj.find("\"viewCount\"")?;
+    let rest = &obj[i..];
+    ["simpleText", "text"].iter().find_map(|key| string_field(rest, key).and_then(parse_grouped_number))
+}
+
+/// Penonton yang sedang menonton (live) dari HTML halaman watch. Video non-live (total tayangan)
+/// SENGAJA tidak dihitung. Mengembalikan `None` bila tidak ditemukan.
+pub fn parse_concurrent_viewers(html: &str) -> Option<u64> {
+    let key = "\"videoViewCountRenderer\"";
+    let mut from = 0;
+    while let Some(pos) = html[from..].find(key) {
+        let start = from + pos + key.len();
+        if let Some(obj) = json_object_at(&html[start..]) {
+            if bool_true(obj, "isLive") {
+                if let Some(n) = number_field(obj, "originalViewCount").filter(|n| *n > 0) {
+                    return Some(n);
+                }
+                if let Some(n) = view_count_text(obj) {
+                    return Some(n);
+                }
+            }
+        }
+        from = start;
+    }
+    None
+}
+
+async fn fetch_watch_page(video_id: &str) -> Option<String> {
+    let resp = http_client()
+        .get(format!("{WATCH_URL}{video_id}"))
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Cookie", "CONSENT=YES+1")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    resp.text().await.ok()
+}
+
+/// Berjalan selama sesi chat hidup. Kegagalan apa pun hanya berarti "belum ada data".
+async fn poll_viewers(video_id: String, hub: Hub, token: CancellationToken) {
+    loop {
+        let cfg = hub.config().get().viewers;
+        if cfg.enabled && cfg.youtube {
+            let page = tokio::select! {
+                _ = token.cancelled() => return,
+                p = fetch_watch_page(&video_id) => p,
+            };
+            if let Some(n) = page.as_deref().and_then(parse_concurrent_viewers) {
+                hub.set_viewer_count(Platform::Youtube, n);
+            }
+        }
+        tokio::select! {
+            _ = token.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(cfg.interval_secs)) => {}
+        }
+    }
+}
+
 fn is_video_id(s: &str) -> bool {
     s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -103,6 +282,11 @@ pub async fn run_session(
     }
     status.set_connected();
 
+    // Jumlah penonton aktif: polling terpisah selama sesi ini hidup (otomatis berhenti saat sesi berakhir).
+    let viewers_token = token.child_token();
+    tokio::spawn(poll_viewers(video_id.to_string(), hub.clone(), viewers_token.clone()));
+    let _viewers_guard = viewers_token.drop_guard();
+
     let mut ticker = tokio::time::interval(POLL_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut consecutive = 0u32;
@@ -139,7 +323,7 @@ pub async fn run_session(
 
 /// Ubah satu item chat YouTube menjadi event hub: Super Chat -> alert, lalu chat bersegmen
 /// (`text` + `emote`). Emoji kustom channel menjadi gambar; emoji unicode tetap teks.
-fn to_inbound(item: ChatItem) -> Vec<Inbound> {
+pub(crate) fn to_inbound(item: ChatItem) -> Vec<Inbound> {
     let mut text = String::new();
     let mut parts: Vec<MessagePart> = Vec::new();
     for part in &item.message {
@@ -155,8 +339,8 @@ fn to_inbound(item: ChatItem) -> Vec<Inbound> {
                     .clone()
                     .or_else(|| image.and_then(|i| i.alt.clone()))
                     .unwrap_or_else(|| ":emoji:".to_string());
-                let custom = if e.is_custome_emoji == Some(true) {
-                    image.and_then(|i| MessagePart::emote(&name, &i.url))
+                let custom = if is_custom_emoji(e.is_custome_emoji, &name, image.is_some()) {
+                    image.and_then(|i| MessagePart::emote(&name, &upscale_thumbnail(&i.url)))
                 } else {
                     None
                 };
@@ -214,7 +398,7 @@ fn to_inbound(item: ChatItem) -> Vec<Inbound> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_video_id, to_inbound};
+    use super::{is_custom_emoji, parse_concurrent_viewers, parse_grouped_number, parse_video_id, to_inbound, upscale_thumbnail};
     use crate::cache::Reason;
     use crate::hub::Inbound;
     use crate::models::{AlertKind, MessagePart};
@@ -289,6 +473,83 @@ mod tests {
             if alert.kind == AlertKind::SuperChat && alert.detail.as_deref() == Some("Rp5.000") && alert.message == "semangat"));
         let (m, _) = chat_of(ev).unwrap();
         assert_eq!(m.badge_or_gift.as_deref(), Some("Super Chat Rp5.000"));
+    }
+
+    #[test]
+    fn custom_emoji_detection_survives_a_missing_flag() {
+        assert!(is_custom_emoji(Some(true), ":wave:", true));
+        assert!(is_custom_emoji(None, ":wave:", true), "tanpa penanda tetapi berbentuk shortcut");
+        assert!(!is_custom_emoji(None, "\u{1F525}", true), "emoji unicode tetap teks");
+        assert!(!is_custom_emoji(Some(false), ":x:", true));
+        assert!(!is_custom_emoji(None, ":x:", false), "tanpa gambar tidak bisa jadi emote");
+    }
+
+    #[test]
+    fn thumbnails_are_upscaled_only_when_safe() {
+        assert_eq!(upscale_thumbnail("https://yt3.ggpht.com/abc=w24-h24-c-k-nd"), "https://yt3.ggpht.com/abc=w64-h64-c-k-nd");
+        assert_eq!(upscale_thumbnail("//yt3.ggpht.com/abc=w24-h24"), "//yt3.ggpht.com/abc=w64-h64");
+        for same in ["https://yt3.ggpht.com/abc=w128-h128-c", "https://other.example/abc=w24-h24", "https://yt3.ggpht.com/abc", "https://yt3.ggpht.com/abc=w24-hx"] {
+            assert_eq!(upscale_thumbnail(same), same);
+        }
+    }
+
+    #[test]
+    fn protocol_relative_and_http_emote_urls_are_kept_as_images() {
+        let it = |url: &str| item(vec![custom(":a:", url)]);
+        for url in ["//yt3.ggpht.com/a=w24-h24", "http://yt3.ggpht.com/a=w24-h24", "https://yt3.ggpht.com/a=w24-h24"] {
+            let (m, _) = chat_of(to_inbound(it(url))).unwrap();
+            assert!(matches!(&m.parts[0], MessagePart::Emote { url, .. } if url == "https://yt3.ggpht.com/a=w64-h64"), "{url}");
+        }
+    }
+
+    #[test]
+    fn unflagged_shortcut_emoji_is_still_an_image() {
+        let e = MessageItem::Emoji(EmojiItem {
+            image_item: Some(ImageItem { url: "https://yt3.ggpht.com/a=w24-h24".into(), alt: None }),
+            emoji_text: Some(":hai:".into()),
+            is_custome_emoji: None,
+        });
+        let (m, _) = chat_of(to_inbound(item(vec![e]))).unwrap();
+        assert!(m.has_emote());
+    }
+
+    #[test]
+    fn grouped_numbers_are_exact_only() {
+        for (s, want) in [("1,234", Some(1234)), ("1.234", Some(1234)), ("12.345.678", Some(12_345_678)), ("1\u{a0}234", Some(1234)), ("987", Some(987)), ("2,345 watching now", Some(2345)), ("1,2K", None), ("1,5 rb", None), ("1.2K watching", None), ("", None), ("abc", None), ("1,23", None)] {
+            assert_eq!(parse_grouped_number(s), want, "{s:?}");
+        }
+    }
+
+    // Contoh struktur halaman watch (disederhanakan). Bentuk aslinya dapat berubah sewaktu-waktu.
+    #[test]
+    fn concurrent_viewers_from_live_page_variants() {
+        let live_original = r#"..."viewCount":{"videoViewCountRenderer":{"viewCount":{"runs":[{"text":"1,234"},{"text":" watching now"}]},"isLive":true,"originalViewCount":"1234"}},..."#;
+        assert_eq!(parse_concurrent_viewers(live_original), Some(1234));
+        // originalViewCount "0" pada live: pakai teks "sedang menonton".
+        let live_text = r#""videoViewCountRenderer":{"viewCount":{"runs":[{"text":"3.456"},{"text":" sedang menonton"}]},"originalViewCount":"0","isLive":true}"#;
+        assert_eq!(parse_concurrent_viewers(live_text), Some(3456));
+        let live_simple = r#""videoViewCountRenderer": {"isLive": true, "viewCount": {"simpleText": "789 watching now"}}"#;
+        assert_eq!(parse_concurrent_viewers(live_simple), Some(789));
+        // Kurung dan kutip di dalam string tidak mengacaukan pencocokan objek.
+        let tricky = r#""videoViewCountRenderer":{"label":"a } b \" {","viewCount":{"simpleText":"55 watching"},"isLive":true}"#;
+        assert_eq!(parse_concurrent_viewers(tricky), Some(55));
+    }
+
+    #[test]
+    fn non_live_or_missing_viewer_data_is_none() {
+        // Video biasa/ VOD: angka adalah total tayangan, BUKAN penonton aktif.
+        let vod = r#""videoViewCountRenderer":{"viewCount":{"simpleText":"1,234,567 views"},"originalViewCount":"1234567"}"#;
+        assert_eq!(parse_concurrent_viewers(vod), None);
+        let live_false = r#""videoViewCountRenderer":{"isLive":false,"originalViewCount":"500"}"#;
+        assert_eq!(parse_concurrent_viewers(live_false), None);
+        let abbreviated = r#""videoViewCountRenderer":{"isLive":true,"originalViewCount":"0","viewCount":{"simpleText":"1.2K watching"}}"#;
+        assert_eq!(parse_concurrent_viewers(abbreviated), None);
+        for junk in ["", "<html></html>", r#""videoViewCountRenderer""#, r#""videoViewCountRenderer":{"isLive":true"#, r#""videoViewCountRenderer":"x""#] {
+            assert_eq!(parse_concurrent_viewers(junk), None, "{junk}");
+        }
+        // Renderer pertama non-live, kedua live: yang live dipakai.
+        let two = format!("{vod} ... {}", r#""videoViewCountRenderer":{"isLive":true,"originalViewCount":"42"}"#);
+        assert_eq!(parse_concurrent_viewers(&two), Some(42));
     }
 
     #[test]

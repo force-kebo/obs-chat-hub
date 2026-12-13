@@ -1,7 +1,7 @@
-# obs-chat-hub v0.3.0
+# obs-chat-hub v0.3.5
 [package]
 name = "obs-chat-hub"
-version = "0.3.0"
+version = "0.3.5"
 edition = "2021"
 
 [dependencies]
@@ -17,6 +17,7 @@ futures-util = "0.3"
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
 youtube_chat = "0.2.2"
 piratetok-live-rs = "0.5"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "gzip"] }
 
 [profile.release]
 lto = "thin"

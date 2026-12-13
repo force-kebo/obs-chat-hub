@@ -1,25 +1,28 @@
-; obs-chat-hub v0.3.0 - installer sekali klik (Inno Setup 6)
+; obs-chat-hub v0.3.5 - installer sekali klik (Inno Setup 6)
 ; Build: jalankan installer\build-release.ps1 (otomatis menyusun paket lalu memanggil ISCC).
-; Manual: ISCC.exe /DStageDir="C:\jalur\dist\obs-chat-hub-0.3.0" installer\obs-chat-hub.iss
+; Manual: ISCC.exe /DStageDir="C:\jalur\dist\obs-chat-hub-0.3.5" /DOutDir="C:\jalur\dist" installer\obs-chat-hub.iss
 ;
 ; Paket hanya berisi: exe release (hasil optimasi), skin, skrip OBS, dokumentasi, config awal.
 ; Folder data pengguna (config, suara, tema, log) TIDAK pernah ditimpa atau dihapus saat update.
 
 #define AppName "obs-chat-hub"
-#define AppVersion "0.3.0"
+#define AppVersion "0.3.5"
 #ifndef StageDir
-#define StageDir "..\dist\obs-chat-hub-0.3.0"
+  #define StageDir "..\dist\obs-chat-hub-0.3.5"
+#endif
+#ifndef OutDir
+  #define OutDir "..\dist"
 #endif
 
 [Setup]
-AppId={{6D1C7B52-3A0E-4C57-9B1F-2E8A4F0C9D31}}
+AppId={{6D1C7B52-3A0E-4C57-9B1F-2E8A4F0C9D31}
 AppName={#AppName}
 AppVersion={#AppVersion}
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=..\dist
+OutputDir={#OutDir}
 OutputBaseFilename=obs-chat-hub-setup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
@@ -64,8 +67,10 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\obs-chat-hub.exe"; WorkingDir
 
 [Run]
 Filename: "{app}\obs-chat-hub.exe"; WorkingDir: "{app}"; Description: "Jalankan obs-chat-hub sekarang"; Flags: nowait postinstall skipifsilent unchecked
+
 [Code]
 const
+  NL = #13#10;
   LauncherName = 'obs-chat-hub-launcher.lua';
   ExeToken = '@OBS_CHAT_HUB_EXE@';
   RegKey = 'Software\obs-chat-hub';
@@ -164,13 +169,13 @@ begin
   begin
     if (Trim(ObsPage.Values[0]) <> '') and (not LooksLikeObs(ObsPage.Values[0])) then
     begin
-      MsgBox('Folder itu bukan instalasi OBS Studio (bin\64bit\obs64.exe tidak ditemukan).' + #13#10 +
+      MsgBox('Folder itu bukan instalasi OBS Studio (bin\64bit\obs64.exe tidak ditemukan).' + NL +
              'Pilih folder yang benar, atau kosongkan kolom untuk memakai folder cadangan.', mbError, MB_OK);
       Result := False;
       Exit;
     end;
     if IsProcessRunning('obs64.exe') then
-      MsgBox('OBS Studio sedang berjalan.' + #13#10 +
+      MsgBox('OBS Studio sedang berjalan.' + NL +
              'Skrip tetap disalin, tetapi tutup lalu buka OBS lagi sebelum menambahkan skrip di Tools > Scripts.',
              mbInformation, MB_OK);
   end;
@@ -253,17 +258,18 @@ var
 begin
   if CurPageID <> wpFinished then
     Exit;
-  Info := #13#10#13#10 + 'Panel kontrol: http://127.0.0.1:3939/skin/' + #13#10 +
+  Info := NL + NL + 'Panel kontrol: http://127.0.0.1:3939/skin/' + NL +
           'Folder data Anda: ' + ExpandConstant('{app}\data');
   if ObsScriptTarget <> '' then
   begin
-    Info := Info + #13#10#13#10 + 'Skrip OBS disalin ke:' + #13#10 + AddBackslash(ObsScriptTarget) + LauncherName + #13#10 + 'Di OBS: Tools > Scripts > tanda + > pilih file tersebut.';
+    Info := Info + NL + NL + 'Skrip OBS disalin ke:' + NL + AddBackslash(ObsScriptTarget) + LauncherName +
+            NL + 'Di OBS: Tools > Scripts > tanda + > pilih file tersebut.';
     if ObsFallbackUsed then
-      Info := Info + #13#10 + '(Folder cadangan dipakai karena folder scripts OBS tidak bisa ditulis. ' +
+      Info := Info + NL + '(Folder cadangan dipakai karena folder scripts OBS tidak bisa ditulis. ' +
               'Jalankan installer sebagai administrator untuk menyalin ke folder OBS.)';
   end
   else if WizardIsTaskSelected('obsscript') then
-    Info := Info + #13#10#13#10 + 'Skrip OBS gagal disalin. File ada di: ' + ExpandConstant('{app}\obs-scripts');
+    Info := Info + NL + NL + 'Skrip OBS gagal disalin. File ada di: ' + ExpandConstant('{app}\obs-scripts');
   WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + Info;
 end;
 
@@ -282,7 +288,7 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     if (not UninstallSilent) and DirExists(ExpandConstant('{app}\data')) then
-      if MsgBox('Hapus juga data Anda (config, suara, tema, log) di:' + #13#10 + ExpandConstant('{app}\data') + ' ?',
+      if MsgBox('Hapus juga data Anda (config, suara, tema, log) di:' + NL + ExpandConstant('{app}\data') + ' ?',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(ExpandConstant('{app}\data'), True, True, True);
   end;

@@ -1,4 +1,4 @@
-# Membuat dan mengubah skin (tema) - obs-chat-hub v0.3.0
+# Membuat dan mengubah skin (tema) - obs-chat-hub v0.3.5
 
 Tampilan overlay chat dan alert sepenuhnya ditentukan oleh **tema**. Mengganti tema tidak butuh build ulang, cukup edit file lalu refresh cache Browser Source di OBS.
 
@@ -79,7 +79,7 @@ Semua kunci opsional. Ikon yang tidak ada untuk suatu platform memakai `icons.de
 ## 6. Tips
 
 - Pakai `transform` dan `opacity` untuk animasi; hindari `backdrop-filter` pada banyak elemen (berat).
-- Emote: ukurannya `1.4em` agar sejajar teks; sesuaikan di `.chat-emoji`.
+- Emote: gambar emote berkelas `.chat-emoji` (chat, alert, dan monitor). Ukurannya `1.4em` agar sejajar teks; sesuaikan di CSS tema. Jika gambar gagal dimuat, kode emote ditampilkan sebagai teks.
 - Gaya khusus per jenis alert: gunakan kelas seperti `.alert--gift`, termasuk gambar atau GIF latar.
 - Pembeda platform: kelas `.chat-item--youtube` dan seterusnya.
 

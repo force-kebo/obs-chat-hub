@@ -1,4 +1,4 @@
-# obs-chat-hub v0.3.0 - membangun paket rilis dan installer (Windows, PowerShell)
+# obs-chat-hub v0.3.5 - membangun paket rilis dan installer (Windows, PowerShell)
 #
 # Hasil:
 #   dist\obs-chat-hub-<versi>\                  folder paket (exe release + skin + skrip OBS + docs + config awal)
@@ -66,6 +66,9 @@ if ($SkipInstaller) { Write-Host "Selesai (installer dilewati)."; exit 0 }
 
 if (-not $Iscc) {
     $candidates = @(
+        "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
         "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
         "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
         "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
@@ -77,7 +80,7 @@ if (-not $Iscc) {
     }
 }
 if (-not $Iscc -or -not (Test-Path $Iscc)) {
-    Write-Warning "Inno Setup 6 tidak ditemukan. Pasang dari jrsoftware.org/isinfo.php lalu jalankan ulang, atau pakai -Iscc."
+    Write-Warning "Inno Setup 7 tidak ditemukan. Pasang dari jrsoftware.org/isinfo.php lalu jalankan ulang, atau pakai -Iscc."
     exit 0
 }
 

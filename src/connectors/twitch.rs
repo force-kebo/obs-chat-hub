@@ -1,22 +1,26 @@
-//! obs-chat-hub v0.2.0 - konektor Twitch lewat IRC anonim (tanpa login/OAuth).
+//! obs-chat-hub v0.3.5 - konektor Twitch lewat IRC anonim (tanpa login/OAuth).
 //!
 //! Tersedia tanpa OAuth: chat (+ emote), badge (broadcaster/moderator/subscriber), Sub/Resub,
 //! Gift Sub, dan Bits. TIDAK tersedia: Follow (butuh EventSub + OAuth), sehingga sinyal
 //! supporter Twitch berasal dari badge subscriber, Sub/Gift Sub, dan Bits.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
-use super::StatusHandle;
+use super::{http_client, StatusHandle};
 use crate::cache::Reason;
 use crate::hub::{Hub, Inbound, Sender};
 use crate::models::{AlertEvent, AlertKind, ChatMessage, MessagePart, Platform};
 
 const IRC_URL: &str = "wss://irc-ws.chat.twitch.tv:443";
+/// Jumlah penonton diambil dari endpoint GQL tanpa login yang dipakai situs web Twitch (tidak resmi).
+const GQL_URL: &str = "https://gql.twitch.tv/gql";
+const GQL_CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 
 /// Nama channel: huruf kecil/angka/`_`, 3-25 karakter. Menerima `#nama`, `@nama`, atau URL twitch.tv.
 pub fn clean_channel(input: &str) -> Result<String, String> {
@@ -51,6 +55,11 @@ pub async fn run_session(
         _ = token.cancelled() => return Ok(()),
         res = tokio_tungstenite::connect_async(IRC_URL) => res.map_err(|e| format!("gagal terhubung ke Twitch: {e}"))?,
     };
+
+    // Jumlah penonton aktif: polling terpisah selama sesi ini hidup.
+    let viewers_token = token.child_token();
+    tokio::spawn(poll_viewers(channel.to_string(), hub.clone(), viewers_token.clone()));
+    let _viewers_guard = viewers_token.drop_guard();
 
     let nick = format!("justinfan{}", 10_000 + (std::process::id() as u64 * 7919) % 80_000);
     for line in [
@@ -98,6 +107,52 @@ pub async fn run_session(
                 }
             }
             Some(Ok(_)) => {}
+        }
+    }
+}
+
+// ---------- Penonton aktif ----------
+
+/// `{"data":{"user":{"stream":{"viewersCount":N}}}}`; `stream` bernilai null saat offline.
+pub fn parse_gql_viewers(body: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    v.pointer("/data/user/stream/viewersCount")?.as_u64()
+}
+
+async fn fetch_viewers(channel: &str) -> Option<u64> {
+    let body = serde_json::json!({
+        "query": "query($login:String!){user(login:$login){stream{viewersCount}}}",
+        "variables": { "login": channel }
+    });
+    let resp = http_client()
+        .post(GQL_URL)
+        .header("Client-ID", GQL_CLIENT_ID)
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    parse_gql_viewers(&resp.text().await.ok()?)
+}
+
+/// Berjalan selama sesi chat hidup. Kegagalan atau channel offline hanya berarti "belum ada data".
+async fn poll_viewers(channel: String, hub: Hub, token: CancellationToken) {
+    loop {
+        let cfg = hub.config().get().viewers;
+        if cfg.enabled && cfg.twitch {
+            let count = tokio::select! {
+                _ = token.cancelled() => return,
+                c = fetch_viewers(&channel) => c,
+            };
+            if let Some(n) = count {
+                hub.set_viewer_count(Platform::Twitch, n);
+            }
+        }
+        tokio::select! {
+            _ = token.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(cfg.interval_secs)) => {}
         }
     }
 }
@@ -345,6 +400,18 @@ mod tests {
 
     fn events(line: &str) -> Vec<Inbound> {
         to_inbound(&parse_line(line).expect("baris valid"))
+    }
+
+    #[test]
+    fn gql_viewer_counts() {
+        assert_eq!(parse_gql_viewers(r#"{"data":{"user":{"stream":{"viewersCount":321}}}}"#), Some(321));
+        assert_eq!(parse_gql_viewers(r#"{"data":{"user":{"stream":null}}}"#), None, "channel offline");
+        assert_eq!(parse_gql_viewers(r#"{"data":{"user":null}}"#), None, "channel tidak ada");
+        assert_eq!(parse_gql_viewers(r#"{"errors":[{"message":"x"}]}"#), None);
+        assert_eq!(parse_gql_viewers(r#"{"data":{"user":{"stream":{"viewersCount":-5}}}}"#), None);
+        assert_eq!(parse_gql_viewers(r#"{"data":{"user":{"stream":{"viewersCount":"12"}}}}"#), None);
+        assert_eq!(parse_gql_viewers("bukan json"), None);
+        assert_eq!(parse_gql_viewers(""), None);
     }
 
     #[test]

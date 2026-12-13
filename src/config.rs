@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.0 - konfigurasi pengguna (skema config tetap 0.2.0) (`data/config.json`), validasi, dan path data.
+//! obs-chat-hub v0.3.5 - konfigurasi pengguna (skema config 0.3.5; berkas 0.2.0 lama tetap terbaca) (`data/config.json`), validasi, dan path data.
 //! Data pengguna dipisah dari binary: semuanya di folder `data/`.
 
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Platform, SoundSource};
 
-pub const SCHEMA_VERSION: &str = "0.2.0";
+pub const SCHEMA_VERSION: &str = "0.3.5";
 
 const MAX_COMMANDS: usize = 50;
 const MAX_POOL: usize = 100;
@@ -233,6 +233,23 @@ impl Default for SessionConfig {
     }
 }
 
+/// Penonton aktif lintas platform. TikTok dibaca dari stream-nya sendiri; YouTube dan Twitch
+/// diambil berkala lewat jalur tidak resmi (bisa tidak tersedia, lalu tampil sebagai "tidak ada data").
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewersConfig {
+    pub enabled: bool,
+    pub interval_secs: u64,
+    pub youtube: bool,
+    pub twitch: bool,
+}
+
+impl Default for ViewersConfig {
+    fn default() -> Self {
+        Self { enabled: true, interval_secs: 20, youtube: true, twitch: true }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -241,6 +258,7 @@ pub struct Config {
     pub access: AccessConfig,
     pub alerts: AlertsConfig,
     pub session: SessionConfig,
+    pub viewers: ViewersConfig,
 }
 
 impl Default for Config {
@@ -251,6 +269,7 @@ impl Default for Config {
             access: AccessConfig::default(),
             alerts: AlertsConfig::default(),
             session: SessionConfig::default(),
+            viewers: ViewersConfig::default(),
         }
     }
 }
@@ -418,6 +437,9 @@ impl Config {
         if self.session.ttl_hours == 0 || self.session.ttl_hours > 168 {
             return Err("session.ttl_hours harus 1-168".into());
         }
+        if !(10..=300).contains(&self.viewers.interval_secs) {
+            return Err("viewers.interval_secs harus 10-300".into());
+        }
         Ok(self)
     }
 }
@@ -556,10 +578,27 @@ mod tests {
     }
 
     #[test]
+    fn viewers_defaults_validation_and_old_files() {
+        let c = Config::default().validate().unwrap();
+        assert!(c.viewers.enabled && c.viewers.youtube && c.viewers.twitch);
+        assert_eq!(c.viewers.interval_secs, 20);
+        for bad in [0, 9, 301, 100_000] {
+            let mut c = Config::default();
+            c.viewers.interval_secs = bad;
+            assert!(c.validate().is_err(), "{bad}");
+        }
+        // Berkas lama (0.2.0) tanpa bagian viewers tetap terbaca dengan nilai bawaan.
+        let old: Config = serde_json::from_str(r#"{"schema_version":"0.2.0","soundboard":{"enabled":true}}"#).unwrap();
+        let old = old.validate().unwrap();
+        assert!(old.viewers.enabled && old.soundboard.enabled);
+        assert_eq!(old.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
     fn newer_schema_is_refused_and_unknown_fields_are_ignored() {
         let c = Config { schema_version: "0.9.0".into(), ..Config::default() };
         assert!(c.validate().is_err());
-        let parsed: Config = serde_json::from_str(r#"{"schema_version":"0.2.0","bidang_baru":1}"#).unwrap();
+        let parsed: Config = serde_json::from_str(r#"{"schema_version":"0.3.5","bidang_baru":1}"#).unwrap();
         assert!(parsed.validate().is_ok());
     }
 }

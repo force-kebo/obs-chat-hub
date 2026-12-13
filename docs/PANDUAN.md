@@ -1,8 +1,15 @@
-# Panduan obs-chat-hub v0.3.0
+# Panduan obs-chat-hub v0.3.5
 
 Server lokal untuk chat **YouTube**, **TikTok**, dan **Twitch** di OBS: overlay chat, overlay alert, jumpscare soundboard, dan sistem skin (tema), dikontrol dari satu panel. Peta semua folder ada di `README.md`.
 
-## 1. Yang baru di v0.3.0
+## 1. Yang baru di v0.3.5
+
+- **Dock:** auto-scroll diperbaiki dan ada dua tombol "ke bawah" yang independen (bagian 17).
+- **Emote** dari YouTube, TikTok, dan Twitch lebih tangguh (bagian 9).
+- **Penonton aktif** lintas platform di panel (bagian 16).
+- Config naik ke `schema_version` 0.3.5 (bagian baru `viewers`); berkas lama tetap terbaca (bagian 18).
+
+## Yang baru di v0.3.0
 
 - **Installer sekali klik** (dan zip portabel): binary release yang dioptimalkan, skin, config awal, dan skrip OBS.
 - **Skrip OBS otomatis disalin** ke folder scripts OBS, dan kini menutup aplikasi dengan halus.
@@ -13,13 +20,13 @@ Server lokal untuk chat **YouTube**, **TikTok**, dan **Twitch** di OBS: overlay 
 ## 2. Instalasi
 
 **A. Installer (disarankan)**
-1. Jalankan `obs-chat-hub-setup-0.3.0.exe`. Bawaannya dipasang per-pengguna (tanpa administrator) ke `%LOCALAPPDATA%\Programs\obs-chat-hub`.
+1. Jalankan `obs-chat-hub-setup-0.3.5.exe`. Bawaannya dipasang per-pengguna (tanpa administrator) ke `%LOCALAPPDATA%\Programs\obs-chat-hub`.
 2. Pada halaman **Lokasi OBS Studio**, periksa folder OBS yang terdeteksi (ubah bila OBS Anda terpasang di tempat lain, atau kosongkan untuk memakai folder cadangan).
 3. Selesai. Layar akhir menampilkan lokasi skrip OBS. Di OBS: **Tools > Scripts > +** lalu pilih file itu.
 
 Catatan skrip OBS: menyalin ke folder scripts bawaan OBS (di `Program Files`) butuh hak tulis. Jalankan installer sebagai administrator (atau pilih "semua pengguna") agar masuk ke sana. Jika tidak, skrip disalin ke `%APPDATA%\obs-studio\scripts` sebagai cadangan. Dalam kedua kasus Anda tetap perlu menambahkannya sekali lewat Tools > Scripts; installer tidak mengubah pengaturan OBS. Jika OBS sedang berjalan, installer memberi tahu agar OBS ditutup lalu dibuka lagi.
 
-**B. Portabel:** ekstrak `obs-chat-hub-0.3.0-portable.zip` ke folder mana saja (jangan di folder yang tidak bisa ditulis). Jalankan `obs-chat-hub.exe`.
+**B. Portabel:** ekstrak `obs-chat-hub-0.3.5-portable.zip` ke folder mana saja (jangan di folder yang tidak bisa ditulis). Jalankan `obs-chat-hub.exe`.
 
 **C. Dari kode sumber:** lihat bagian Build di `README.md`.
 
@@ -136,7 +143,8 @@ Bagian **Alert** di panel mengatur jenis apa yang ditampilkan: Sub, Follow, Gift
 - **Twitch Follow tidak tersedia.** Event follow di Twitch membutuhkan login OAuth, yang belum didukung. Supporter Twitch dikenali dari subscriber, Sub, Gift Sub, dan Bits.
 - **YouTube:** event Follow/Subscribe tidak tersedia. Alert yang ada hanya Super Chat. Status "subscriber" tidak terbaca, hanya member.
 - **TikTok** memakai jalur tidak resmi sehingga bisa berubah atau diblokir sewaktu-waktu.
-- **Emote:** YouTube memberi gambar kecil, jadi bisa kurang tajam di layar resolusi tinggi.
+- **Emote:** emoji kustom YouTube, emote TikTok, dan emote Twitch tampil sebagai gambar. Batasannya: kode bawaan TikTok seperti `[smile]` tetap berupa teks (gambarnya tidak dikirim platform), dan emote pihak ketiga Twitch (7TV, BTTV, FFZ) tidak didukung. Jika sebuah gambar tidak muncul, kode emotenya tampil sebagai teks dan alamat gambarnya dicatat di konsol browser (Inspect pada Browser Source atau dock).
+- **Penonton aktif YouTube dan Twitch** diambil lewat jalur tidak resmi dan bisa berhenti bekerja kapan saja (lihat bagian 16).
 
 ## 10. Migrasi dari v0.1.0
 
@@ -151,7 +159,7 @@ Bagian **Alert** di panel mengatur jenis apa yang ditampilkan: Sub, Follow, Gift
 
 Ikon platform di `chat.js` berasal dari skin Anda. Twitch memakai ikon `globe` generik yang sudah ada di skin.
 
-## 11. Referensi config.json (schema_version 0.2.0)
+## 11. Referensi config.json (schema_version 0.3.5)
 
 Biasanya cukup diatur lewat panel. Perubahan dari panel disimpan otomatis. Jika Anda mengedit file langsung, tutup aplikasi dulu. File yang tidak valid **tidak ditimpa**; aplikasi menampilkan pesan error dan berhenti.
 
@@ -185,7 +193,8 @@ Biasanya cukup diatur lewat panel. Perubahan dari panel disimpan otomatis. Jika 
     "allow_moderators": true
   },
   "alerts": { "enabled": true, "kinds": { "sub": true, "follow": true, "gift": true, "super_chat": true, "bits": true } },
-  "session": { "restore_snapshot": true, "ttl_hours": 12 }
+  "session": { "restore_snapshot": true, "ttl_hours": 12 },
+  "viewers": { "enabled": true, "interval_secs": 20, "youtube": true, "twitch": true }
 }
 ```
 
@@ -202,6 +211,9 @@ Bentuk `sound` dan isi `pool`: `{"source":"local","file":"boo.mp3"}` atau `{"sou
 | Upload ditolak | Hanya `.mp3`, `.wav`, `.ogg` dengan isi audio asli dan maks 5 MB. |
 | URL ditolak | Harus `https://` dan domainnya ada di whitelist. |
 | Twitch tidak menampilkan Follow | Memang belum didukung (bagian 9). |
+| Emote tampil sebagai kode teks (mis. `:wave:`) | Gambarnya gagal dimuat. Buka konsol browser untuk melihat alamatnya; periksa koneksi internet. |
+| Penonton aktif tampil `-` untuk satu platform | Platform belum terhubung, datanya belum ada, atau polling gagal. Platform seperti itu tidak ikut dijumlahkan. |
+| Monitor chat tidak mau turun ke bawah | Tombol **Chat terbaru** di sudut monitor. Auto-scroll berhenti saat Anda menggulir ke atas dan aktif lagi saat Anda kembali ke bawah. |
 | Aplikasi langsung tertutup saat dibuka | Biasanya `config.json` rusak atau port 3939 sedang dipakai. Jendela menunggu tombol Enter supaya pesan sempat terbaca. |
 
 ## 13. Keamanan
@@ -227,3 +239,46 @@ Ringkas: salin `skin\themes\sample` menjadi `data\themes\tema-saya`, edit `chat.
 | Alamat Browser Source | Tambahkan `?theme=cyberpunk` agar tampilan sama seperti sebelumnya (tanpa itu dipakai `sample`) |
 | Folder `skin` | Ganti seluruh isinya dengan versi baru (installer melakukannya otomatis) |
 | `config.json`, `sounds`, log | Tidak berubah |
+
+## 16. Penonton aktif
+
+Panel menampilkan jumlah penonton yang **sedang menonton saat ini** (bukan total kumulatif), per platform dan jumlahnya.
+
+| Platform | Sumber | Catatan |
+|---|---|---|
+| TikTok | Dari stream TikTok sendiri (`viewer_count`) | Angka akumulasi (`total_user`) sengaja tidak dipakai |
+| YouTube | Halaman live diambil berkala (interval di bawah) | Hanya video yang sedang live; angka total tayangan video biasa tidak dihitung. Jalur tidak resmi |
+| Twitch | Endpoint web Twitch tanpa login, berkala | Channel offline berarti tidak ada angka. Jalur tidak resmi |
+
+Cara membacanya:
+- **Total** hanya menjumlahkan platform berstatus aktif dengan angka terbaru. Tanpa satu pun, total tampil `-` (bukan 0).
+- Status per platform: *tidak aktif* (belum terhubung), *menunggu data* (terhubung tetapi belum ada angka), *aktif*, atau *data lama* (angka lebih dari tiga kali interval, minimal 60 detik, tidak diperbarui, jadi tidak dihitung).
+- Kegagalan mengambil data tidak menimbulkan error; platform itu cukup tidak ikut dijumlahkan.
+
+Pengaturan di bagian **Penonton aktif** pada panel: hidup/mati, ikut/tidaknya polling YouTube dan Twitch, dan interval (10-300 detik, bawaan 20). Polling YouTube mengunduh halaman video setiap interval, jadi interval pendek memakai lebih banyak data.
+
+Untuk pengembang: angka juga tersedia di `GET /api/viewers` dan sebagai event WebSocket:
+
+```json
+{ "type": "viewers", "enabled": true, "total": 1500,
+  "platforms": [ { "platform": "youtube", "status": "live", "count": 1200 },
+                 { "platform": "tiktok",  "status": "live", "count": 300 },
+                 { "platform": "twitch",  "status": "waiting", "count": null } ] }
+```
+
+Penting: cara mengambil angka YouTube dan Twitch berasal dari struktur halaman dan endpoint web yang tidak resmi. Parser diuji pada contoh data, tetapi belum pernah diuji terhadap siaran langsung sungguhan, sehingga jika platform mengubah strukturnya angkanya akan tampil `-`.
+
+## 17. Dock: auto-scroll dan tombol ke bawah
+
+- **Monitor chat** punya tinggi tetap dan scroll sendiri (sudutnya bisa diseret untuk mengubah tinggi). Pesan baru otomatis turun **hanya jika** Anda memang sedang di dekat bagian bawah. Jika Anda menggulir ke atas untuk membaca, posisi tidak diganggu dan tombol **Chat terbaru** menampilkan jumlah pesan baru.
+- **Chat terbaru** (di sudut monitor): kembali ke pesan terbaru dan mengaktifkan auto-scroll lagi.
+- **Bawah dock** (melayang di pojok kanan bawah): menggulir seluruh dock ke paling bawah.
+- Keduanya independen: menekan satu tidak menggeser area yang lain. Membuka atau menutup bagian di atas tidak membuat dock melompat ke bawah.
+
+## 18. Migrasi dari v0.3.0
+
+| Perubahan | Yang perlu dilakukan |
+|---|---|
+| `schema_version` config 0.2.0 menjadi 0.3.5 | Tidak ada. Berkas lama dibaca dengan nilai bawaan dan ditulis ulang bertipe 0.3.5 saat Anda mengubah pengaturan. Setelah itu berkas tidak bisa dibuka oleh versi lama |
+| Skin | Ganti isi folder `skin` (installer melakukannya). Tema Anda di `data\themes` tidak berubah |
+| Skrip OBS | Tidak berubah |

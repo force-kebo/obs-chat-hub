@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.2.0 - pusat distribusi. Semua konektor mengirim `Inbound`; hub:
+//! obs-chat-hub v0.3.5 - pusat distribusi. Semua konektor mengirim `Inbound`; hub:
 //!
 //! 1. memperbarui session cache,
 //! 2. menandai supporter,
@@ -6,15 +6,17 @@
 //! 4. menulis log chat (non-blocking),
 //! 5. memicu soundboard bila pesan adalah command dan akses lolos.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
 
 use crate::access::{self, Decision};
 use crate::cache::{Reason, SessionCache};
 use crate::config::ConfigStore;
-use crate::models::{AlertEvent, AlertKind, ChatMessage, Platform, WsEvent};
+use crate::models::{AlertEvent, AlertKind, ChatMessage, Platform, ViewersSnapshot, WsEvent};
 use crate::soundboard::{self, Soundboard, TriggerResult};
+use crate::viewers::ViewerStats;
 
 /// Identitas pengirim sebagaimana dilaporkan platform.
 #[derive(Debug, Clone)]
@@ -43,6 +45,8 @@ struct HubInner {
     config: ConfigStore,
     cache: Arc<SessionCache>,
     soundboard: Soundboard,
+    viewers: ViewerStats,
+    last_viewers: Mutex<Option<ViewersSnapshot>>,
 }
 
 #[derive(Clone)]
@@ -58,7 +62,17 @@ impl Hub {
         cache: Arc<SessionCache>,
         soundboard: Soundboard,
     ) -> Self {
-        Self { inner: Arc::new(HubInner { events, logger, config, cache, soundboard }) }
+        Self {
+            inner: Arc::new(HubInner {
+                events,
+                logger,
+                config,
+                cache,
+                soundboard,
+                viewers: ViewerStats::new(),
+                last_viewers: Mutex::new(None),
+            }),
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<WsEvent> {
@@ -80,6 +94,47 @@ impl Hub {
 
     pub fn soundboard(&self) -> &Soundboard {
         &self.inner.soundboard
+    }
+
+    // ---------- Penonton aktif ----------
+
+    /// Angka lebih lama dari ini tidak dihitung (3x interval polling, minimal 60 detik).
+    fn viewers_stale_after(&self) -> Duration {
+        Duration::from_secs((self.inner.config.get().viewers.interval_secs * 3).max(60))
+    }
+
+    pub fn viewers_snapshot(&self) -> ViewersSnapshot {
+        let enabled = self.inner.config.get().viewers.enabled;
+        self.inner.viewers.snapshot(enabled, Instant::now(), self.viewers_stale_after())
+    }
+
+    /// Menyiarkan snapshot ke WebSocket hanya jika berbeda dari yang terakhir dikirim.
+    pub fn refresh_viewers(&self) {
+        let snap = self.viewers_snapshot();
+        let mut last = self.inner.last_viewers.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() != Some(&snap) {
+            *last = Some(snap.clone());
+            drop(last);
+            self.emit(WsEvent::Viewers(snap));
+        }
+    }
+
+    pub fn set_viewer_connected(&self, platform: Platform, connected: bool) {
+        self.inner.viewers.set_connected(platform, connected);
+        self.refresh_viewers();
+    }
+
+    pub fn set_viewer_count(&self, platform: Platform, count: u64) {
+        if !self.inner.config.get().viewers.enabled {
+            return;
+        }
+        self.inner.viewers.set_count(platform, count);
+        self.refresh_viewers();
+    }
+
+    pub fn clear_viewer_count(&self, platform: Platform) {
+        self.inner.viewers.clear_count(platform);
+        self.refresh_viewers();
     }
 
     /// Dipanggil dari konektor (boleh dari callback sinkron di dalam runtime tokio).
@@ -290,6 +345,107 @@ mod tests {
         assert!(r.hub.soundboard().play_now(SoundSource::Local { file: "../x.mp3".into() }).await.is_err());
         assert!(r.hub.soundboard().play_now(SoundSource::Local { file: "tidak-ada.mp3".into() }).await.is_err());
         assert!(r.hub.soundboard().play_now(SoundSource::Url { url: URL.into() }).await.is_ok());
+    }
+
+    /// Menulis payload WebSocket nyata (dari konektor sampai hub) ke berkas, untuk diuji di frontend:
+    /// `OCS_DUMP=/jalur/payload.json cargo test dump_sample_payloads -- --ignored`
+    #[tokio::test]
+    #[ignore = "pembuat data uji frontend; jalankan manual dengan OCS_DUMP"]
+    async fn dump_sample_payloads() {
+        use youtube_chat::item::{Author, ChatItem, EmojiItem, ImageItem, MessageItem};
+        let Ok(path) = std::env::var("OCS_DUMP") else { return };
+        let mut r = rig(|c| {
+            for a in [&mut c.access.youtube, &mut c.access.tiktok, &mut c.access.twitch] {
+                a.mode = AccessMode::All;
+            }
+        });
+
+        let yt = |message: Vec<MessageItem>| ChatItem {
+            id: "1".into(),
+            author: Author { name: Some("Budi".into()), thumbnail: None, channel_id: "UC1".into(), badge: None },
+            message,
+            superchat: None,
+            is_membership: false,
+            is_verified: false,
+            is_owner: false,
+            is_moderator: false,
+            timestamp: None,
+        };
+        let emoji = |text: &str, url: &str, flag: Option<bool>| {
+            MessageItem::Emoji(EmojiItem {
+                image_item: Some(ImageItem { url: url.into(), alt: Some(text.into()) }),
+                emoji_text: Some(text.into()),
+                is_custome_emoji: flag,
+            })
+        };
+        // YouTube: teks + emoji kustom (URL tanpa skema, ukuran kecil) + emoji unicode + emoji kustom tanpa penanda.
+        for ev in crate::connectors::youtube::to_inbound(yt(vec![
+            MessageItem::Text("halo ".into()),
+            emoji(":wave:", "//yt3.ggpht.com/aaa=w24-h24-c-k-nd", Some(true)),
+            MessageItem::Text(" mantap ".into()),
+            emoji("\u{1F525}", "https://fonts.gstatic.com/e.png", None),
+            emoji(":hai:", "https://yt3.ggpht.com/bbb=w24-h24", None),
+        ])) {
+            r.hub.ingest(ev);
+        }
+        // Twitch: teks + dua emote.
+        for line in [
+            "@badges=subscriber/6;display-name=Siti;user-id=9;emotes=25:5-9,17-21 :s!s@s.tmi.twitch.tv PRIVMSG #c :halo Kappa dunia Kappa",
+            "@badges=;bits=100;display-name=Dermawan;user-id=7;emotes=25:9-13 :d!d@d.tmi.twitch.tv PRIVMSG #c :Cheer100 Kappa",
+        ] {
+            let parsed = crate::connectors::twitch::parse_line(line).unwrap();
+            for ev in crate::connectors::twitch::to_inbound(&parsed) {
+                r.hub.ingest(ev);
+            }
+        }
+        // TikTok: emote disisipkan pada posisi karakter, lalu chat hanya-stiker.
+        let tt_sender = Sender { platform: Platform::Tiktok, key: "5".into(), name: "Ani".into(), owner: false, moderator: false, flag: None };
+        let parts = crate::connectors::tiktok::merge_emotes("halo dunia", vec![(5, "https://p16.tiktokcdn.com/e.webp".into())]);
+        r.hub.ingest(Inbound::Chat { msg: ChatMessage::new(Platform::Tiktok, None, "Ani", "halo dunia", None).with_parts(parts), sender: tt_sender.clone() });
+        let sticker = crate::connectors::tiktok::merge_emotes("", vec![(0, "https://p16.tiktokcdn.com/s.webp".into())]);
+        r.hub.ingest(Inbound::Chat { msg: ChatMessage::new(Platform::Tiktok, None, "Ani", "", None).with_parts(sticker), sender: tt_sender });
+
+        let mut events = Vec::new();
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(100), r.rx.recv()).await {
+            events.push(serde_json::to_value(&ev).unwrap());
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&events).unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn viewers_events_follow_connection_state() {
+        let mut r = rig(|_| {});
+        async fn next_viewers(rx: &mut broadcast::Receiver<WsEvent>) -> Option<ViewersSnapshot> {
+            loop {
+                match tokio::time::timeout(Duration::from_millis(150), rx.recv()).await {
+                    Ok(Ok(WsEvent::Viewers(v))) => return Some(v),
+                    Ok(Ok(_)) => continue,
+                    _ => return None,
+                }
+            }
+        }
+        r.hub.set_viewer_connected(Platform::Tiktok, true);
+        let v = next_viewers(&mut r.rx).await.expect("perubahan koneksi disiarkan");
+        assert_eq!(v.total, None);
+        r.hub.set_viewer_count(Platform::Tiktok, 42);
+        assert_eq!(next_viewers(&mut r.rx).await.unwrap().total, Some(42));
+        r.hub.set_viewer_count(Platform::Tiktok, 42); // tidak berubah -> tidak disiarkan lagi
+        assert!(next_viewers(&mut r.rx).await.is_none());
+        r.hub.set_viewer_connected(Platform::Tiktok, false);
+        assert_eq!(next_viewers(&mut r.rx).await.unwrap().total, None);
+        r.hub.set_viewer_count(Platform::Youtube, 7); // platform tidak aktif: diabaikan dengan aman
+        assert!(next_viewers(&mut r.rx).await.is_none());
+        assert_eq!(r.hub.viewers_snapshot().total, None);
+    }
+
+    #[tokio::test]
+    async fn viewers_disabled_in_config_ignores_counts() {
+        let r = rig(|c| c.viewers.enabled = false);
+        r.hub.set_viewer_connected(Platform::Youtube, true);
+        r.hub.set_viewer_count(Platform::Youtube, 100);
+        let s = r.hub.viewers_snapshot();
+        assert!(!s.enabled);
+        assert_eq!(s.total, None);
     }
 
     #[tokio::test]

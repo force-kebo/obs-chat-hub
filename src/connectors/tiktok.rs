@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.2.0 - konektor TikTok Live (crate `piratetok-live-rs`). Stream dihentikan
+//! obs-chat-hub v0.3.5 - konektor TikTok Live (crate `piratetok-live-rs`). Stream dihentikan
 //! otomatis saat `TikTokLiveStream` di-drop (task internalnya di-abort).
 //!
 //! Sinyal supporter TikTok: Follow, Gift, Subscribe (session cache) + penanda
@@ -112,6 +112,10 @@ pub async fn run_session(
                 let alert = AlertEvent::new(Platform::Tiktok, AlertKind::Sub, sender.name.clone(), detail, "");
                 hub.ingest(Inbound::Alert { alert, supporter: Some((sender, Reason::Subscriber)) });
             }
+            // Penonton aktif saat ini (`viewer_count`). `total_user` adalah akumulasi, sengaja tidak dipakai.
+            TikTokLiveEvent::RoomUserSeq(m) => {
+                hub.set_viewer_count(Platform::Tiktok, m.viewer_count.max(0) as u64);
+            }
             TikTokLiveEvent::Reconnecting { attempt, max_retries, .. } => {
                 status.set_reconnecting(format!("menyambung ulang TikTok ({attempt}/{max_retries})"));
             }
@@ -179,7 +183,7 @@ fn emote_images(emotes: &[EmoteData]) -> Vec<(usize, String)> {
 
 /// Sisipkan emote ke dalam teks pada indeks karakter `place_in_comment`
 /// (teks dari TikTok tidak memuat kode emote). Indeks di luar batas dijepit ke akhir.
-fn merge_emotes(comment: &str, mut emotes: Vec<(usize, String)>) -> Vec<MessagePart> {
+pub(crate) fn merge_emotes(comment: &str, mut emotes: Vec<(usize, String)>) -> Vec<MessagePart> {
     let chars: Vec<char> = comment.chars().collect();
     emotes.sort_by_key(|(place, _)| *place);
 

@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.2.0 - tipe data bersama: pesan, alert, event WebSocket, payload API.
+//! obs-chat-hub v0.3.5 - tipe data bersama: pesan, alert, jumlah penonton, event WebSocket, payload API.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -49,18 +49,34 @@ impl MessagePart {
         MessagePart::Text { text: text.into() }
     }
 
-    /// Hanya URL `https://` yang diterima; selain itu `None` (pemanggil memakai teks pengganti).
+    /// Hanya URL `https://` yang diterima. `http://` dinaikkan ke https dan URL tanpa skema
+    /// (`//host/path`) diberi `https:`. Skema lain (`javascript:`, `data:`, `file:`) ditolak
+    /// (pemanggil memakai teks pengganti).
     pub fn emote(name: &str, url: &str) -> Option<Self> {
-        let url = url.trim();
-        if !url.to_ascii_lowercase().starts_with("https://") || url.len() > MAX_EMOTE_URL_LEN {
-            return None;
-        }
-        Some(MessagePart::Emote { name: clip(name.trim(), MAX_NAME_CHARS), url: url.to_string() })
+        let url = normalize_image_url(url)?;
+        Some(MessagePart::Emote { name: clip(name.trim(), MAX_NAME_CHARS), url })
     }
 
     fn is_emote(&self) -> bool {
         matches!(self, MessagePart::Emote { .. })
     }
+}
+
+/// Normalisasi URL gambar emote menjadi `https://...`; `None` jika tidak aman atau tidak valid.
+pub fn normalize_image_url(raw: &str) -> Option<String> {
+    let u = raw.trim();
+    let lower = u.to_ascii_lowercase();
+    let out = if lower.starts_with("https://") {
+        u.to_string()
+    } else if lower.starts_with("http://") {
+        format!("https://{}", &u[7..])
+    } else if u.starts_with("//") && !u.starts_with("///") {
+        format!("https:{u}")
+    } else {
+        return None;
+    };
+    let ok = out.len() <= MAX_EMOTE_URL_LEN && out.len() > "https://".len() && !out.chars().any(|c| c.is_control() || c.is_whitespace());
+    ok.then_some(out)
 }
 
 fn sanitize_parts(parts: Vec<MessagePart>) -> Vec<MessagePart> {
@@ -190,6 +206,35 @@ pub struct SfxPlay {
     pub volume: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewerStatus {
+    /// Platform tidak terhubung.
+    Idle,
+    /// Terhubung, tetapi data penonton belum tersedia.
+    Waiting,
+    /// Ada angka terbaru.
+    Live,
+    /// Pernah ada angka, tetapi sudah terlalu lama tidak diperbarui (tidak dihitung).
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PlatformViewers {
+    pub platform: Platform,
+    pub status: ViewerStatus,
+    pub count: Option<u64>,
+}
+
+/// Penonton aktif saat ini (bukan akumulasi). `total` hanya menjumlahkan platform berstatus `live`;
+/// `None` bila tidak ada satu pun.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewersSnapshot {
+    pub enabled: bool,
+    pub total: Option<u64>,
+    pub platforms: Vec<PlatformViewers>,
+}
+
 /// Semua pesan di jalur WebSocket `/ws` memakai bentuk ini (field `type`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -199,6 +244,7 @@ pub enum WsEvent {
     SfxPlay(SfxPlay),
     SfxStop,
     SfxVolume { volume: f32 },
+    Viewers(ViewersSnapshot),
 }
 
 // ---------- Payload HTTP ----------
@@ -281,6 +327,24 @@ mod tests {
     }
 
     #[test]
+    fn viewers_event_shape() {
+        let snap = ViewersSnapshot {
+            enabled: true,
+            total: Some(150),
+            platforms: vec![
+                PlatformViewers { platform: Platform::Youtube, status: ViewerStatus::Live, count: Some(150) },
+                PlatformViewers { platform: Platform::Twitch, status: ViewerStatus::Idle, count: None },
+            ],
+        };
+        let v = serde_json::to_value(WsEvent::Viewers(snap)).unwrap();
+        assert_eq!(v["type"], "viewers");
+        assert_eq!(v["total"], 150);
+        assert_eq!(v["platforms"][0], serde_json::json!({"platform": "youtube", "status": "live", "count": 150}));
+        assert_eq!(v["platforms"][1]["status"], "idle");
+        assert!(v["platforms"][1]["count"].is_null());
+    }
+
+    #[test]
     fn emote_parts_are_structured_and_https_only() {
         let m = ChatMessage::new(Platform::Youtube, None, "a", "hai :x:", None).with_parts(vec![
             MessagePart::text("hai "),
@@ -291,7 +355,15 @@ mod tests {
             json.contains(r#""parts":[{"type":"text","text":"hai "},{"type":"emote","name":":x:","url":"https://e.example/x.png"}]"#),
             "{json}"
         );
-        assert!(MessagePart::emote("x", "http://insecure/x.png").is_none());
+        assert_eq!(
+            MessagePart::emote("x", "http://yt3.ggpht.com/x.png"),
+            MessagePart::emote("x", "https://yt3.ggpht.com/x.png"),
+            "http dinaikkan ke https"
+        );
+        assert!(matches!(MessagePart::emote("x", "//yt3.ggpht.com/x.png"), Some(MessagePart::Emote { url, .. }) if url == "https://yt3.ggpht.com/x.png"));
+        for bad in ["data:image/png;base64,AAAA", "file:///etc/passwd", "ftp://x/y.png", "///x.png", "https://", "https://a b/x.png", "", "x.png"] {
+            assert!(MessagePart::emote("x", bad).is_none(), "{bad}");
+        }
         assert!(MessagePart::emote("x", "javascript:alert(1)").is_none());
         let plain = ChatMessage::new(Platform::Tiktok, None, "b", "teks", None).with_parts(vec![MessagePart::text("teks")]);
         assert!(plain.parts.is_empty());

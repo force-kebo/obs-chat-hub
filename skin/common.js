@@ -1,4 +1,4 @@
-/* obs-chat-hub v0.3.0 - bagian bersama halaman skin: tema, WebSocket, render emote, pemutar SFX.
+/* obs-chat-hub v0.3.5 - bagian bersama halaman skin: tema, WebSocket, render emote, pemutar SFX.
    Dipakai chat.html, alerts.html, dan index.html (panel kontrol). */
 (function (global) {
   'use strict';
@@ -74,6 +74,61 @@
     });
   }
 
+  /* ---------- Auto-scroll yang bisa dilepas ----------
+     Satu "follower" per area scroll (monitor chat, dan dock secara keseluruhan), saling independen.
+     - Mengikuti (follow) hanya selama posisi scroll berada di dekat bagian bawah.
+     - Pengguna menggulir ke atas -> follow lepas, posisi tidak diganggu oleh konten baru.
+     - Menggulir kembali ke bawah, atau memanggil toBottom() -> follow aktif lagi.
+     Event scroll hasil scroll buatan kita sendiri diabaikan SINGKAT (sekitar 150 ms), agar konten yang
+     tumbuh di antara dua frame tidak dianggap sebagai "pengguna menggulir ke atas". Pengabaian itu
+     dibatalkan saat follow dilepas, sehingga pengguna yang menggulir kembali ke bawah selalu terdeteksi. */
+  function createFollower(opts) {
+    var threshold = opts.threshold == null ? 48 : opts.threshold;
+    var follow = true;
+    var raf = 0;
+    var lastSet = null;
+    var lastSetAt = 0;
+    var OWN_SCROLL_MS = 150;
+    function now() { return global.performance && global.performance.now ? global.performance.now() : Date.now(); }
+
+    function el() { return opts.scroller(); }
+    function distance(e) { return e.scrollHeight - e.scrollTop - e.clientHeight; }
+    function notify() { if (opts.onChange) opts.onChange(follow); }
+    function setFollow(v) { if (follow !== v) { follow = v; notify(); } }
+    function pin() {
+      var e = el();
+      if (!e) return;
+      e.scrollTop = e.scrollHeight;
+      lastSet = e.scrollTop;
+      lastSetAt = now();
+    }
+    function schedule() {
+      if (raf) return;
+      var run = function () { raf = 0; if (follow) pin(); };
+      raf = (global.requestAnimationFrame || function (f) { return setTimeout(f, 16); })(run);
+    }
+
+    opts.target.addEventListener('scroll', function () {
+      var e = el();
+      if (!e) return;
+      if (lastSet !== null && e.scrollTop === lastSet && now() - lastSetAt < OWN_SCROLL_MS) return; /* scroll buatan kita sendiri */
+      lastSet = null;
+      setFollow(distance(e) <= threshold);
+    }, { passive: true });
+
+    return {
+      following: function () { return follow; },
+      /* Konten bertambah/berubah: tetap di bawah jika sedang mengikuti. Mengembalikan true bila mengikuti. */
+      contentChanged: function () { if (follow) { schedule(); return true; } return false; },
+      /* Tombol "ke bawah": paksa ke bawah dan ikuti lagi. */
+      toBottom: function () { pin(); setFollow(true); },
+      /* Lepas ikuti (mis. pengguna membuka bagian di atas). Aktif lagi saat pengguna menggulir ke bawah. */
+      release: function () { lastSet = null; setFollow(false); },
+      /* Hitung ulang dari posisi sebenarnya. */
+      sync: function () { lastSet = null; var e = el(); if (e) setFollow(distance(e) <= threshold); }
+    };
+  }
+
   /* Satu jalur WebSocket (/ws) untuk chat, alert, dan event suara. Reconnect otomatis. */
   function connect(onEvent, onState) {
     if (location.protocol === 'file:') {
@@ -114,7 +169,9 @@
         img.alt = String(p.name || '');
         img.decoding = 'async';
         /* Gambar gagal dimuat -> tampilkan nama/kode emote sebagai teks */
+        img.referrerPolicy = 'no-referrer';
         img.onerror = function () {
+          console.warn('[obs-chat-hub] gambar emote gagal dimuat:', p.url);
           if (img.parentNode) img.parentNode.replaceChild(document.createTextNode(img.alt), img);
         };
         img.src = p.url;
@@ -189,5 +246,5 @@
     };
   }
 
-  global.HubCommon = { loadTheme: loadTheme, connect: connect, renderParts: renderParts, plainText: plainText, createSfx: createSfx };
+  global.HubCommon = { createFollower: createFollower, loadTheme: loadTheme, connect: connect, renderParts: renderParts, plainText: plainText, createSfx: createSfx };
 })(window);

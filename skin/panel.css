@@ -1,4 +1,4 @@
-/* obs-chat-hub v0.3.0 - panel kontrol (Custom Browser Dock) */
+/* obs-chat-hub v0.3.5 - panel kontrol (Custom Browser Dock) */
 :root {
   --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e8ebf1; --muted: #8a93a6;
   --yt: #ff4e45; --tt: #25f4ee; --tw: #b48cff; --ok: #3ddc84; --warn: #ffb020; --bad: #ff6b6b;
@@ -6,7 +6,7 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body {
-  display: flex; flex-direction: column; gap: 8px; padding: 8px; min-height: 100vh;
+  display: flex; flex-direction: column; gap: 8px; padding: 8px 8px 56px;
   background: var(--bg); color: var(--text);
   font: 13px/1.4 system-ui, "Segoe UI", Roboto, sans-serif;
 }
@@ -79,10 +79,40 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .acc select { flex: 1 1 100px; }
 
 .tts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* Monitor chat: tinggi pasti agar punya scroll sendiri (sebelumnya tumbuh mengikuti isi sehingga
+   tidak pernah bisa digulir). Tinggi bisa diubah dengan menyeret sudut kanan bawah. */
+.chatsec { display: flex; flex-direction: column; gap: 4px; }
+.chathead { display: flex; align-items: center; justify-content: space-between; }
+.chatwrap { position: relative; }
 #chat {
-  flex: 1; min-height: 160px; overflow-y: auto; background: var(--panel);
-  border: 1px solid var(--line); border-radius: 8px; padding: 6px;
+  height: clamp(200px, 45vh, 460px); min-height: 120px; overflow-y: auto; resize: vertical;
+  overscroll-behavior: contain; /* gulir di monitor tidak ikut menggulir dock saat mentok */
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px;
 }
+
+/* Dua tombol "ke bawah" yang independen: satu untuk monitor chat, satu untuk seluruh dock */
+.jump {
+  background: #2c4a9a; color: var(--text); border: 1px solid #3b5fc4; border-radius: 999px;
+  padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.45);
+}
+.jump:hover { border-color: #7fa0ff; }
+.jump.is-bottom { opacity: .45; }
+.jump-chat { position: absolute; right: 14px; bottom: 10px; z-index: 5; }
+.jump-dock { position: fixed; right: 12px; bottom: 12px; z-index: 20; }
+.unread { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: #ff4e45; color: #fff; text-align: center; font-weight: 700; }
+.unread[hidden] { display: none; }
+
+/* Penonton aktif */
+.viewers { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.vtotal { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.vtotal span { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+.vtotal strong { font-size: 24px; font-variant-numeric: tabular-nums; }
+.vplat { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chip { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; background: var(--bg); }
+.chip i { font-style: normal; }
+.chip b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+.chip.status-idle { opacity: .45; }
+.chip.status-waiting, .chip.status-stale { opacity: .75; border-style: dashed; }
 .msg { padding: 4px 6px; border-left: 3px solid var(--muted); margin-bottom: 3px; word-break: break-word; }
 .msg.youtube { border-left-color: var(--yt); } .msg.tiktok { border-left-color: var(--tt); } .msg.twitch { border-left-color: var(--tw); }
 .msg .user { font-weight: 600; margin-right: 6px; }
@@ -91,7 +121,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .msg .star { color: #ffd700; margin-right: 4px; }
 .msg .time { float: right; color: var(--muted); font-size: 11px; }
 .msg.alertrow { background: rgba(255, 215, 0, .06); font-style: italic; }
-.msg .chat-emoji { height: 1.5em; width: auto; vertical-align: middle; margin: 0 1px; }
+.msg .chat-emoji { height: 1.6em; min-width: 1em; width: auto; vertical-align: middle; margin: 0 1px; }
 
 .urlrow { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
 .urlrow > span { color: var(--muted); font-size: 12px; }

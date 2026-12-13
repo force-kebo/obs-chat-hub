@@ -1,4 +1,4 @@
-/* obs-chat-hub v0.3.0 - panel kontrol. Semua teks dari server/penonton dirender dengan textContent. */
+/* obs-chat-hub v0.3.5 - panel kontrol. Semua teks dari server/penonton dirender dengan textContent. */
 (function () {
   'use strict';
 
@@ -334,6 +334,51 @@
     }).catch(function () { /* abaikan */ });
   }
 
+  /* ---------- Penonton aktif ---------- */
+  function fmtNumber(n) { return Number(n).toLocaleString('id-ID'); }
+  var VIEWER_STATUS = { idle: 'tidak aktif', waiting: 'menunggu data', live: 'aktif', stale: 'data lama' };
+
+  function renderViewers(snap) {
+    if (!snap || !Array.isArray(snap.platforms)) return;
+    var total = $('v-total');
+    var note = $('v-note');
+    total.textContent = !snap.enabled ? 'mati' : (snap.total == null ? '-' : fmtNumber(snap.total));
+    var connected = 0;
+    var live = 0;
+    snap.platforms.forEach(function (p) {
+      var chip = document.querySelector('[data-v="' + p.platform + '"]');
+      if (!chip) return;
+      chip.className = 'chip status-' + p.status;
+      chip.querySelector('b').textContent = p.count == null ? '-' : fmtNumber(p.count);
+      chip.title = (PLATFORM_LABEL[p.platform] || p.platform) + ': ' + (VIEWER_STATUS[p.status] || p.status);
+      if (p.status !== 'idle') connected += 1;
+      if (p.status === 'live') live += 1;
+    });
+    if (!snap.enabled) note.textContent = 'Penghitung penonton dimatikan (bagian Penonton aktif).';
+    else if (connected === 0) note.textContent = 'Belum ada platform yang terhubung.';
+    else if (live === 0) note.textContent = 'Menunggu data penonton dari platform yang terhubung.';
+    else if (live < connected) note.textContent = 'Platform tanpa data tidak ikut dijumlahkan.';
+    else note.textContent = '';
+  }
+
+  function loadViewers() {
+    return api('GET', '/api/viewers').then(renderViewers).catch(function () { /* abaikan */ });
+  }
+
+  function viewersCfg() {
+    if (!cfg.viewers) cfg.viewers = { enabled: true, interval_secs: 20, youtube: true, twitch: true };
+    return cfg.viewers;
+  }
+  $('vw-enabled').addEventListener('change', function () { viewersCfg().enabled = this.checked; touch(); });
+  $('vw-youtube').addEventListener('change', function () { viewersCfg().youtube = this.checked; touch(); });
+  $('vw-twitch').addEventListener('change', function () { viewersCfg().twitch = this.checked; touch(); });
+  $('vw-interval').addEventListener('change', function () {
+    var n = parseInt(this.value, 10);
+    viewersCfg().interval_secs = isFinite(n) ? Math.min(Math.max(n, 10), 300) : 20;
+    this.value = viewersCfg().interval_secs;
+    touch();
+  });
+
   /* ---------- Render awal dari config ---------- */
   function renderAll() {
     var sb = cfg.soundboard;
@@ -351,6 +396,11 @@
     $('acc-mods').checked = cfg.access.allow_moderators;
     $('al-enabled').checked = cfg.alerts.enabled;
     document.querySelectorAll('[data-alert]').forEach(function (b) { b.checked = !!cfg.alerts.kinds[b.dataset.alert]; });
+    var vw = cfg.viewers || { enabled: true, interval_secs: 20, youtube: true, twitch: true };
+    $('vw-enabled').checked = vw.enabled;
+    $('vw-youtube').checked = vw.youtube;
+    $('vw-twitch').checked = vw.twitch;
+    $('vw-interval').value = vw.interval_secs;
     renderCommands();
   }
 
@@ -362,11 +412,55 @@
     return isNaN(d) ? '' : d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
   }
 
+  /* Dua area scroll yang independen:
+     - monitor chat (#chat)  -> chatFollower + tombol "Chat terbaru"
+     - seluruh dock (halaman) -> dockFollower + tombol "Bawah dock"
+     Masing-masing hanya ikut ke bawah bila posisinya memang di dekat bawah. */
+  var btnChat = $('btn-chat-bottom');
+  var btnDock = $('btn-dock-bottom');
+  var unreadEl = $('chat-unread');
+  var unread = 0;
+
+  function updateJumpButtons() {
+    var chatAtBottom = chatFollower.following();
+    if (chatAtBottom) unread = 0;
+    btnChat.classList.toggle('is-bottom', chatAtBottom);
+    unreadEl.hidden = unread === 0;
+    unreadEl.textContent = unread > 99 ? '99+' : String(unread);
+    btnDock.classList.toggle('is-bottom', dockFollower.following());
+  }
+
+  var chatFollower = HubCommon.createFollower({
+    scroller: function () { return chatEl; },
+    target: chatEl,
+    onChange: updateJumpButtons,
+  });
+  var dockFollower = HubCommon.createFollower({
+    scroller: function () { return document.scrollingElement || document.documentElement; },
+    target: window,
+    onChange: updateJumpButtons,
+  });
+
+  btnChat.addEventListener('click', function () { chatFollower.toBottom(); unread = 0; updateJumpButtons(); });
+  btnDock.addEventListener('click', function () { dockFollower.toBottom(); updateJumpButtons(); });
+
+  /* Gambar emote yang selesai dimuat menambah tinggi baris: tetap di bawah bila sedang mengikuti. */
+  chatEl.addEventListener('load', function () { chatFollower.contentChanged(); }, true);
+  /* Dock yang tumbuh (mis. chat diperbesar dengan menyeret sudutnya) tetap di bawah bila sedang di bawah. */
+  if ('ResizeObserver' in window) {
+    new ResizeObserver(function () { dockFollower.contentChanged(); }).observe(document.body);
+  }
+  /* Membuka/menutup bagian di atas tidak boleh membawa pengguna melompat ke bawah. */
+  document.querySelectorAll('details.sec').forEach(function (d) {
+    d.addEventListener('toggle', function () { dockFollower.release(); });
+  });
+  dockFollower.sync();
+  updateJumpButtons();
+
   function pushRow(row) {
-    var nearBottom = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 40;
     chatEl.appendChild(row);
     while (chatEl.children.length > MAX_CHAT) chatEl.removeChild(chatEl.firstChild);
-    if (nearBottom) chatEl.scrollTop = chatEl.scrollHeight;
+    if (!chatFollower.contentChanged()) { unread += 1; updateJumpButtons(); }
   }
 
   function addChat(msg) {
@@ -498,6 +592,7 @@
   HubCommon.connect(function (ev) {
     if (ev.type === 'chat') { addChat(ev); enqueueTts(ev); }
     else if (ev.type === 'alert') addAlert(ev);
+    else if (ev.type === 'viewers') renderViewers(ev);
   }, function (up) {
     wsPill.textContent = up ? 'WS terhubung' : 'WS terputus';
     wsPill.className = 'pill ' + (up ? 'on' : 'off');
@@ -506,6 +601,7 @@
   api('GET', '/api/config').then(function (c) { cfg = c; renderAll(); return loadSounds(); })
     .catch(function (e) { setSaveState('gagal memuat config: ' + e.message, 'err'); });
   loadThemes();
+  loadViewers();
   setInterval(refreshStatus, 2000);
   setInterval(refreshSession, 5000);
   refreshStatus();

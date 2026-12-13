@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.0 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch,
+//! obs-chat-hub v0.3.5 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch,
 //! alert, dan jumpscare soundboard di OBS. Satu jalur WebSocket (`/ws`) untuk semua overlay.
 //!
 //! Halaman web ada di `skin/` (index.html = panel kontrol, chat.html, alerts.html, themes/);
@@ -13,6 +13,7 @@ mod logger;
 mod models;
 mod soundboard;
 mod themes;
+mod viewers;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -104,6 +105,20 @@ async fn main() {
     });
 
     let shutdown = Arc::new(Notify::new());
+    // Segarkan penonton aktif berkala agar data yang kedaluwarsa dikeluarkan dari total.
+    let viewers_ticker = tokio::spawn({
+        let hub = hub.clone();
+        let token = saver_token.clone();
+        async move {
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => hub.refresh_viewers(),
+                }
+            }
+        }
+    });
+
     let state = AppState { hub: hub.clone(), manager: manager.clone(), paths: Arc::new(paths.clone()), shutdown: shutdown.clone() };
     let app = router(state);
 
@@ -139,6 +154,7 @@ async fn main() {
     manager.shutdown().await;
     saver_token.cancel();
     let _ = saver.await;
+    let _ = viewers_ticker.await;
     cache.save_if_dirty().await;
     drop(manager);
     drop(hub);
@@ -160,6 +176,7 @@ fn router(state: AppState) -> Router {
         .route("/api/sounds/{name}", put(sounds_put).delete(sounds_delete).layer(DefaultBodyLimit::max(soundboard::MAX_UPLOAD_BYTES + 1024)))
         .route("/api/sfx/stop", post(sfx_stop))
         .route("/api/sfx/test", post(sfx_test))
+        .route("/api/viewers", get(viewers_get))
         .route("/api/themes", get(themes_list))
         .route("/api/shutdown", post(shutdown_handler))
         .route("/api/session", get(session_get))
@@ -271,6 +288,12 @@ async fn sfx_test(State(st): State<AppState>, Json(req): Json<TestRequest>) -> R
     }
 }
 
+// ---------- Penonton aktif ----------
+
+async fn viewers_get(State(st): State<AppState>) -> Json<models::ViewersSnapshot> {
+    Json(st.hub.viewers_snapshot())
+}
+
 // ---------- Tema & shutdown ----------
 
 async fn themes_list(State(st): State<AppState>) -> Json<serde_json::Value> {
@@ -299,10 +322,17 @@ async fn session_reset(State(st): State<AppState>) -> Json<ApiResponse> {
 
 async fn ws_handler(State(st): State<AppState>, ws: WebSocketUpgrade) -> Response {
     let rx = st.hub.subscribe();
-    ws.on_upgrade(move |socket| ws_session(socket, rx))
+    let initial = WsEvent::Viewers(st.hub.viewers_snapshot());
+    ws.on_upgrade(move |socket| ws_session(socket, rx, initial))
 }
 
-async fn ws_session(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>) {
+async fn ws_session(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>, initial: WsEvent) {
+    // Klien baru langsung menerima angka penonton terkini, tanpa menunggu perubahan berikutnya.
+    if let Ok(json) = serde_json::to_string(&initial) {
+        if socket.send(Message::Text(json.into())).await.is_err() {
+            return;
+        }
+    }
     loop {
         tokio::select! {
             incoming = socket.recv() => match incoming {

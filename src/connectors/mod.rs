@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.2.0 - manajer koneksi dinamis (YouTube, TikTok, Twitch). Setiap platform berjalan di `tokio::spawn`
+//! obs-chat-hub v0.3.5 - manajer koneksi dinamis (YouTube, TikTok, Twitch) dan klien HTTP bersama. Setiap platform berjalan di `tokio::spawn`
 //! dengan `CancellationToken` sehingga bisa dihentikan bersih, dan otomatis
 //! menyambung ulang (dengan jeda) saat koneksi gagal/terputus.
 
@@ -7,7 +7,7 @@ pub mod twitch;
 pub mod youtube;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Mutex as AsyncMutex;
@@ -16,6 +16,18 @@ use tokio_util::sync::CancellationToken;
 
 use crate::hub::Hub;
 use crate::models::{ConnState, ConnectionStatus, Platform};
+
+/// Klien HTTP bersama untuk polling jumlah penonton (YouTube, Twitch).
+pub fn http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+            .build()
+            .unwrap_or_default()
+    })
+}
 
 /// Jeda antar percobaan ulang (naik bertahap, lalu tertahan di nilai terakhir).
 const BACKOFF_SECS: [u64; 5] = [3, 5, 10, 20, 30];
@@ -119,6 +131,7 @@ impl ConnectorManager {
             stop_entry(old).await;
         }
 
+        self.hub.set_viewer_connected(platform, true);
         let token = CancellationToken::new();
         let status = StatusHandle::new(target.clone());
         let handle = tokio::spawn(supervise(
@@ -199,6 +212,7 @@ async fn supervise(
             Platform::Twitch => twitch::run_session(&target, &hub, &token, &status).await,
         };
 
+        hub.clear_viewer_count(platform);
         if token.is_cancelled() {
             break;
         }
@@ -229,5 +243,6 @@ async fn supervise(
         }
     }
 
+    hub.set_viewer_connected(platform, false);
     status.set_state(ConnState::Idle, None);
 }

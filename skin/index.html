@@ -13,6 +13,16 @@
     <span id="save-state" class="pill" hidden></span>
   </header>
 
+  <section class="viewers" aria-live="polite">
+    <div class="vtotal"><span>Penonton aktif</span><strong id="v-total">-</strong></div>
+    <div class="vplat">
+      <span class="chip" data-v="youtube"><i class="c-youtube">YouTube</i> <b>-</b></span>
+      <span class="chip" data-v="tiktok"><i class="c-tiktok">TikTok</i> <b>-</b></span>
+      <span class="chip" data-v="twitch"><i class="c-twitch">Twitch</i> <b>-</b></span>
+    </div>
+    <div id="v-note" class="hint"></div>
+  </section>
+
   <details class="sec" open>
     <summary>URL untuk OBS</summary>
     <div class="urlrow"><span>Panel (Custom Browser Dock)</span><input readonly id="url-panel" aria-label="URL panel"></div>
@@ -117,6 +127,17 @@
   </details>
 
   <details class="sec">
+    <summary>Penonton aktif</summary>
+    <label class="check"><input type="checkbox" id="vw-enabled"> Hitung penonton aktif</label>
+    <div class="row wrap">
+      <label class="check"><input type="checkbox" id="vw-youtube"> YouTube (polling)</label>
+      <label class="check"><input type="checkbox" id="vw-twitch"> Twitch (polling)</label>
+    </div>
+    <label>Interval pembaruan (detik, 10-300) <input type="number" id="vw-interval" min="10" max="300" step="1"></label>
+    <p class="hint">Yang dihitung adalah penonton yang sedang menonton sekarang, bukan total kumulatif. TikTok dibaca dari stream-nya. YouTube dan Twitch diambil berkala lewat jalur tidak resmi, jadi bisa tidak tersedia; platform tanpa data tidak ikut dijumlahkan.</p>
+  </details>
+
+  <details class="sec">
     <summary>Sesi supporter</summary>
     <div id="session" class="muted"></div>
     <button type="button" id="session-reset" class="btn">Reset sesi</button>
@@ -128,7 +149,15 @@
     <span id="tts-queue" class="muted">Antrean: 0</span>
   </section>
 
-  <main id="chat" aria-live="polite"></main>
+  <section class="chatsec">
+    <div class="chathead"><strong>Monitor chat</strong></div>
+    <div class="chatwrap">
+      <main id="chat" aria-live="polite"></main>
+      <button type="button" id="btn-chat-bottom" class="jump jump-chat is-bottom" title="Gulir ke pesan terbaru di monitor chat">&#8595; Chat terbaru <span id="chat-unread" class="unread" hidden>0</span></button>
+    </div>
+  </section>
+
+  <button type="button" id="btn-dock-bottom" class="jump jump-dock is-bottom" title="Gulir ke bagian paling bawah dock">&#8595; Bawah dock</button>
 
   <script src="/skin/common.js"></script>
   <script src="/skin/panel.js"></script>
