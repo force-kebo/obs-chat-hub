@@ -1,4 +1,4 @@
-/* obs-chat-hub v0.3.5 - panel kontrol. Semua teks dari server/penonton dirender dengan textContent. */
+/* obs-chat-hub v0.6.0 - panel kontrol. Semua teks dari server/penonton dirender dengan textContent. */
 (function () {
   'use strict';
 
@@ -11,6 +11,7 @@
 
   var cfg = null;
   var sounds = [];
+  var soundsLoaded = false;
   var saveTimer = null;
 
   function $(id) { return document.getElementById(id); }
@@ -46,13 +47,22 @@
     saveState.textContent = text || '';
     saveState.className = 'pill ' + (cls || '');
   }
+  var dirty = false;
   function touch() {
+    dirty = true;
     setSaveState('menyimpan...', '');
     clearTimeout(saveTimer);
     saveTimer = setTimeout(save, 500);
   }
+  /* Simpan sekarang bila ada perubahan tertunda (tombol Test memakai pilihan terbaru, bukan yang lama). */
+  function flushSave() {
+    if (!dirty) return Promise.resolve();
+    clearTimeout(saveTimer);
+    return save();
+  }
   function save() {
-    api('PUT', '/api/config', cfg).then(function (saved) {
+    dirty = false;
+    return api('PUT', '/api/config', cfg).then(function (saved) {
       cfg = saved;
       setSaveState('tersimpan', 'on');
       setTimeout(function () { if (saveState.textContent === 'tersimpan') setSaveState(''); }, 1500);
@@ -92,6 +102,11 @@
         var dot = document.querySelector('[data-dot="' + c.platform + '"]');
         if (!dot) return;
         dot.className = 'dot ' + c.state;
+        var sd = document.querySelector('[data-sdot="' + c.platform + '"]');
+        if (sd) {
+          sd.className = 'dot ' + c.state;
+          document.querySelector('[data-sstate="' + c.platform + '"]').textContent = STATE_LABEL[c.state];
+        }
         document.querySelector('[data-state="' + c.platform + '"]').textContent =
           STATE_LABEL[c.state] + (c.target && c.state !== 'idle' ? ' (' + c.target + ')' : '');
         var d = document.querySelector('[data-detail="' + c.platform + '"]');
@@ -129,7 +144,7 @@
 
   /* ---------- Pustaka suara ---------- */
   function loadSounds() {
-    return api('GET', '/api/sounds').then(function (d) { sounds = d.sounds || []; renderLibrary(); renderCommands(); })
+    return api('GET', '/api/sounds').then(function (d) { sounds = d.sounds || []; soundsLoaded = true; renderLibrary(); renderCommands(); renderAlertSounds(); })
       .catch(function (e) { $('sound-msg').textContent = e.message; $('sound-msg').className = 'detail error'; });
   }
 
@@ -303,6 +318,129 @@
   });
   $('acc-mods').addEventListener('change', function () { cfg.access.allow_moderators = this.checked; touch(); });
   $('al-enabled').addEventListener('change', function () { cfg.alerts.enabled = this.checked; touch(); });
+
+  /* ---------- Suara alert (Custom Audio Alert) ----------
+     Setiap jenis alert punya file, volume, dan cooldown sendiri. Suara dimainkan oleh alerts.html saat kartu
+     alert tampil. Handler selalu membaca cfg.alerts.sounds saat kejadian (bukan objek lama), karena cfg diganti
+     dengan salinan dari server setiap kali tersimpan. */
+  var ALERT_KINDS = [['sub', 'Sub'], ['follow', 'Follow'], ['gift', 'Gift'], ['super_chat', 'Super Chat'], ['bits', 'Bits']];
+
+  function soundsCfg() {
+    if (!cfg.alerts.sounds) cfg.alerts.sounds = { muted: false };
+    var s = cfg.alerts.sounds;
+    ALERT_KINDS.forEach(function (k) {
+      if (!s[k[0]]) s[k[0]] = { enabled: false, sound: null, volume: 0.8, cooldown_ms: 3000 };
+    });
+    return s;
+  }
+
+  /* Mute global suara alert: kartu alert tetap tampil ("Alert aktif" di atas mengatur kartunya). */
+  function syncMute() {
+    if (!cfg) return;
+    var muted = !!soundsCfg().muted;
+    $('al-muted').checked = muted;
+    var btn = $('qa-mute');
+    if (!btn) return;
+    btn.disabled = false;
+    btn.textContent = muted ? 'Suara alert: MUTE' : 'Suara alert: ON';
+    btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    btn.title = muted ? 'Suara alert dibisukan. Klik untuk mengaktifkan kembali' : 'Klik untuk membisukan suara alert';
+  }
+  function setMuted(v) { soundsCfg().muted = v; syncMute(); touch(); }
+  $('al-muted').addEventListener('change', function () { setMuted(this.checked); });
+  $('qa-mute').addEventListener('click', function () { if (cfg) setMuted(!soundsCfg().muted); });
+
+  function alertNote(text, isErr) {
+    var m = $('al-msg');
+    m.textContent = text || '';
+    m.className = 'detail' + (text ? (isErr ? ' error' : ' ok') : '');
+  }
+
+  function alertSoundRow(kind, label) {
+    var s = soundsCfg()[kind];
+    var card = make('div', 'cmd');
+
+    var head = make('div', 'row');
+    head.appendChild(make('strong', null, label));
+    var en = make('label', 'check');
+    var enBox = make('input'); enBox.type = 'checkbox';
+    enBox.checked = !!s.enabled && !!s.sound; enBox.disabled = !s.sound;
+    enBox.setAttribute('aria-label', 'Suara aktif: ' + label);
+    en.appendChild(enBox); en.appendChild(document.createTextNode(' suara aktif'));
+    head.appendChild(en);
+    card.appendChild(head);
+
+    var file = make('select');
+    file.setAttribute('aria-label', 'File suara ' + label);
+    var blank = make('option', null, '(pilih file)'); blank.value = ''; file.appendChild(blank);
+    var cur = s.sound && s.sound.source === 'local' ? s.sound.file : null;
+    var known = {};
+    sounds.forEach(function (x) { known[x.name] = true; var o = make('option', null, x.name); o.value = x.name; file.appendChild(o); });
+    if (cur && !known[cur]) {
+      var gone = make('option', null, cur + (soundsLoaded ? ' (tidak ada di pustaka)' : '')); gone.value = cur; file.appendChild(gone);
+    }
+    if (s.sound && s.sound.source === 'url') {
+      var u = make('option', null, 'URL (diatur di config.json)'); u.value = '__url__'; file.appendChild(u);
+      file.value = '__url__';
+    } else {
+      file.value = cur || '';
+    }
+    card.appendChild(labeled('File suara (dari pustaka)', file));
+
+    var opts = make('div', 'row');
+    var vol = make('input'); vol.type = 'range'; vol.min = 0; vol.max = 100; vol.step = 1; vol.value = Math.round(s.volume * 100);
+    vol.setAttribute('aria-label', 'Volume ' + label);
+    var volLbl = make('span', 'muted', vol.value + '%');
+    var cd = make('input'); cd.type = 'number'; cd.min = 0; cd.max = 3600; cd.step = 1; cd.value = s.cooldown_ms / 1000;
+    var test = make('button', 'btn small', 'Test'); test.type = 'button';
+    test.title = 'Putar suara ini di overlay alerts.html';
+    opts.appendChild(labeled('Volume', vol)); opts.appendChild(volLbl);
+    opts.appendChild(labeled('Cooldown (detik)', cd)); opts.appendChild(test);
+    card.appendChild(opts);
+
+    enBox.addEventListener('change', function () { soundsCfg()[kind].enabled = enBox.checked; touch(); });
+    file.addEventListener('change', function () {
+      if (file.value === '__url__') return;
+      var now = soundsCfg()[kind];
+      var had = !!now.sound;
+      now.sound = file.value ? { source: 'local', file: file.value } : null;
+      if (!now.sound) now.enabled = false;
+      else if (!had) now.enabled = true; /* memilih file pertama kali = langsung aktif */
+      enBox.disabled = !now.sound;
+      enBox.checked = !!now.enabled;
+      touch();
+    });
+    vol.addEventListener('input', function () {
+      soundsCfg()[kind].volume = vol.value / 100;
+      volLbl.textContent = vol.value + '%';
+      touch();
+    });
+    cd.addEventListener('change', function () { soundsCfg()[kind].cooldown_ms = Math.min(secToMs(cd.value), 3600000); touch(); });
+    test.addEventListener('click', function () {
+      alertNote('');
+      flushSave().then(function () { return api('POST', '/api/alerts/test', { kind: kind }); })
+        .then(function () { alertNote('Perintah putar dikirim ke overlay (alerts.html harus terbuka di OBS).'); })
+        .catch(function (e) { alertNote(e.message, true); });
+    });
+    return card;
+  }
+
+  function renderAlertSounds() {
+    var box = $('al-sounds');
+    box.textContent = '';
+    if (!cfg) return;
+    ALERT_KINDS.forEach(function (k) { box.appendChild(alertSoundRow(k[0], k[1])); });
+  }
+
+  $('al-upload').addEventListener('click', function () {
+    var file = $('al-file').files[0];
+    if (!file) { alertNote('Pilih file dulu.', true); return; }
+    api('PUT', '/api/sounds/' + encodeURIComponent(file.name), file).then(function (d) {
+      alertNote('Tersimpan: ' + d.target);
+      $('al-file').value = '';
+      return loadSounds();
+    }).catch(function (e) { alertNote(e.message, true); });
+  });
   document.querySelectorAll('[data-alert]').forEach(function (box) {
     box.addEventListener('change', function () { cfg.alerts.kinds[box.dataset.alert] = box.checked; touch(); });
   });
@@ -395,6 +533,8 @@
     });
     $('acc-mods').checked = cfg.access.allow_moderators;
     $('al-enabled').checked = cfg.alerts.enabled;
+    syncMute();
+    renderAlertSounds();
     document.querySelectorAll('[data-alert]').forEach(function (b) { b.checked = !!cfg.alerts.kinds[b.dataset.alert]; });
     var vw = cfg.viewers || { enabled: true, interval_secs: 20, youtube: true, twitch: true };
     $('vw-enabled').checked = vw.enabled;
@@ -428,6 +568,8 @@
     unreadEl.hidden = unread === 0;
     unreadEl.textContent = unread > 99 ? '99+' : String(unread);
     btnDock.classList.toggle('is-bottom', dockFollower.following());
+    var page = document.scrollingElement || document.documentElement;
+    btnDock.hidden = !(page.scrollHeight > page.clientHeight + 8);
   }
 
   var chatFollower = HubCommon.createFollower({
@@ -448,12 +590,10 @@
   chatEl.addEventListener('load', function () { chatFollower.contentChanged(); }, true);
   /* Dock yang tumbuh (mis. chat diperbesar dengan menyeret sudutnya) tetap di bawah bila sedang di bawah. */
   if ('ResizeObserver' in window) {
-    new ResizeObserver(function () { dockFollower.contentChanged(); }).observe(document.body);
+    new ResizeObserver(function () { dockFollower.contentChanged(); updateJumpButtons(); }).observe(document.body);
   }
-  /* Membuka/menutup bagian di atas tidak boleh membawa pengguna melompat ke bawah. */
-  document.querySelectorAll('details.sec').forEach(function (d) {
-    d.addEventListener('toggle', function () { dockFollower.release(); });
-  });
+  /* Membuka popup tidak mengubah posisi scroll dock. */
+  document.addEventListener('modal:opened', function () { dockFollower.release(); });
   dockFollower.sync();
   updateJumpButtons();
 

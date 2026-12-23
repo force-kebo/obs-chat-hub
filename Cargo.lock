@@ -951,10 +951,11 @@ dependencies = [
 
 [[package]]
 name = "obs-chat-hub"
-version = "0.3.5"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "axum",
+ "bytes",
  "chrono",
  "futures-util",
  "piratetok-live-rs",

@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch,
+//! obs-chat-hub v0.6.0 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch,
 //! alert, dan jumpscare soundboard di OBS. Satu jalur WebSocket (`/ws`) untuk semua overlay.
 //!
 //! Halaman web ada di `skin/` (index.html = panel kontrol, chat.html, alerts.html, themes/);
@@ -11,6 +11,7 @@ mod connectors;
 mod hub;
 mod logger;
 mod models;
+mod multistream;
 mod soundboard;
 mod themes;
 mod viewers;
@@ -35,7 +36,8 @@ use cache::SessionCache;
 use config::{Config, ConfigStore, Paths};
 use connectors::ConnectorManager;
 use hub::Hub;
-use models::{ApiResponse, ConnectRequest, DisconnectRequest, SoundSource, StatusResponse, WsEvent};
+use multistream::{EnabledInput, Manager as MultistreamManager, MultistreamStore, SettingsInput, TargetInput};
+use models::{AlertKind, ApiResponse, ConnectRequest, DisconnectRequest, SoundSource, StatusResponse, WsEvent};
 use soundboard::Soundboard;
 
 const ADDR: &str = "127.0.0.1:3939";
@@ -48,6 +50,7 @@ struct AppState {
     manager: Arc<ConnectorManager>,
     paths: Arc<Paths>,
     shutdown: Arc<Notify>,
+    multistream: MultistreamManager,
 }
 
 fn fatal(msg: &str) -> ! {
@@ -85,6 +88,10 @@ async fn main() {
     let logger = logger::start_chat_logger(log_rx, paths.logs.clone());
     let (events_tx, _) = broadcast::channel::<WsEvent>(1024);
     let soundboard = Soundboard::new(config.clone(), events_tx.clone(), paths.sounds.clone());
+    // Multistream (FFmpeg): modul terpisah; konfigurasi dan stream key hanya ada di data/multistream.json.
+    let ms_store = MultistreamStore::load_or_create(paths.multistream.clone()).unwrap_or_else(|e| fatal(&e));
+    let app_root = paths.data.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from("."));
+    let multistream = MultistreamManager::new(ms_store, events_tx.clone(), app_root);
     let hub = Hub::new(events_tx, log_tx, config, cache.clone(), soundboard);
     let manager = Arc::new(ConnectorManager::new(hub.clone()));
 
@@ -119,7 +126,7 @@ async fn main() {
         }
     });
 
-    let state = AppState { hub: hub.clone(), manager: manager.clone(), paths: Arc::new(paths.clone()), shutdown: shutdown.clone() };
+    let state = AppState { hub: hub.clone(), manager: manager.clone(), paths: Arc::new(paths.clone()), shutdown: shutdown.clone(), multistream: multistream.clone() };
     let app = router(state);
 
     let listener = match tokio::net::TcpListener::bind(ADDR).await {
@@ -151,6 +158,8 @@ async fn main() {
     }
 
     // Hentikan konektor dan simpan snapshot; setelah semua Sender di-drop, logger flush lalu berhenti.
+    // Hentikan FFmpeg (multistream) lebih dulu agar tidak ada proses yang tersisa.
+    multistream.shutdown().await;
     manager.shutdown().await;
     saver_token.cancel();
     let _ = saver.await;
@@ -176,6 +185,17 @@ fn router(state: AppState) -> Router {
         .route("/api/sounds/{name}", put(sounds_put).delete(sounds_delete).layer(DefaultBodyLimit::max(soundboard::MAX_UPLOAD_BYTES + 1024)))
         .route("/api/sfx/stop", post(sfx_stop))
         .route("/api/sfx/test", post(sfx_test))
+        .route("/api/alerts/test", post(alert_sound_test))
+        .route("/api/multistream", get(ms_view))
+        .route("/api/multistream/settings", put(ms_settings))
+        .route("/api/multistream/ffmpeg", post(ms_ffmpeg))
+        .route("/api/multistream/targets", post(ms_add))
+        .route("/api/multistream/targets/{id}", put(ms_update).delete(ms_delete))
+        .route("/api/multistream/targets/{id}/enabled", put(ms_enabled))
+        .route("/api/multistream/targets/{id}/start", post(ms_start))
+        .route("/api/multistream/targets/{id}/stop", post(ms_stop))
+        .route("/api/multistream/start-all", post(ms_start_all))
+        .route("/api/multistream/stop-all", post(ms_stop_all))
         .route("/api/viewers", get(viewers_get))
         .route("/api/themes", get(themes_list))
         .route("/api/shutdown", post(shutdown_handler))
@@ -288,6 +308,96 @@ async fn sfx_test(State(st): State<AppState>, Json(req): Json<TestRequest>) -> R
     }
 }
 
+/// Tombol Test suara alert: memutar suara jenis itu di overlay (hanya audio, tanpa kartu alert palsu).
+/// Boleh dipakai sebelum suara diaktifkan, tetapi tidak saat di-mute.
+#[derive(Deserialize)]
+struct AlertTestRequest {
+    kind: AlertKind,
+}
+
+async fn alert_sound_test(State(st): State<AppState>, Json(req): Json<AlertTestRequest>) -> Response {
+    let cfg = st.hub.config().get();
+    let sounds = &cfg.alerts.sounds;
+    let s = sounds.for_kind(req.kind);
+    let Some(sound) = s.sound.clone() else { return bad_request("pilih file suara dulu") };
+    if sounds.muted {
+        return bad_request("suara alert sedang di-mute");
+    }
+    match st.hub.soundboard().play_at(sound, s.volume, "alert-test").await {
+        Ok(()) => Json(ApiResponse::ok(None)).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+// ---------- Multistream ----------
+
+async fn ms_view(State(st): State<AppState>) -> Json<multistream::MultistreamView> {
+    Json(st.multistream.view().await)
+}
+
+async fn ms_add(State(st): State<AppState>, Json(input): Json<TargetInput>) -> Response {
+    match st.multistream.add_target(input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn ms_update(State(st): State<AppState>, Path(id): Path<String>, Json(input): Json<TargetInput>) -> Response {
+    match st.multistream.update_target(&id, input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn ms_enabled(State(st): State<AppState>, Path(id): Path<String>, Json(input): Json<EnabledInput>) -> Response {
+    match st.multistream.set_enabled(&id, input.enabled).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn ms_delete(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    match st.multistream.delete_target(&id).await {
+        Ok(()) => Json(ApiResponse::ok(None)).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn ms_start(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    match st.multistream.start_target(&id).await {
+        Ok(()) => Json(ApiResponse::ok(None)).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn ms_stop(State(st): State<AppState>, Path(id): Path<String>) -> Json<ApiResponse> {
+    st.multistream.stop_target(&id).await;
+    Json(ApiResponse::ok(None))
+}
+
+async fn ms_start_all(State(st): State<AppState>) -> Response {
+    match st.multistream.start_all().await {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "started": n })).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn ms_stop_all(State(st): State<AppState>) -> Json<ApiResponse> {
+    st.multistream.stop_all().await;
+    Json(ApiResponse::ok(None))
+}
+
+async fn ms_settings(State(st): State<AppState>, Json(input): Json<SettingsInput>) -> Response {
+    match st.multistream.update_settings(input).await {
+        Ok(()) => Json(st.multistream.view().await).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn ms_ffmpeg(State(st): State<AppState>) -> Json<multistream::ffmpeg::FfmpegInfo> {
+    Json(st.multistream.ffmpeg_info(true).await)
+}
+
 // ---------- Penonton aktif ----------
 
 async fn viewers_get(State(st): State<AppState>) -> Json<models::ViewersSnapshot> {
@@ -322,15 +432,17 @@ async fn session_reset(State(st): State<AppState>) -> Json<ApiResponse> {
 
 async fn ws_handler(State(st): State<AppState>, ws: WebSocketUpgrade) -> Response {
     let rx = st.hub.subscribe();
-    let initial = WsEvent::Viewers(st.hub.viewers_snapshot());
+    let initial = vec![WsEvent::Viewers(st.hub.viewers_snapshot()), WsEvent::Multistream(st.multistream.snapshot())];
     ws.on_upgrade(move |socket| ws_session(socket, rx, initial))
 }
 
-async fn ws_session(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>, initial: WsEvent) {
-    // Klien baru langsung menerima angka penonton terkini, tanpa menunggu perubahan berikutnya.
-    if let Ok(json) = serde_json::to_string(&initial) {
-        if socket.send(Message::Text(json.into())).await.is_err() {
-            return;
+async fn ws_session(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>, initial: Vec<WsEvent>) {
+    // Klien baru langsung menerima keadaan terkini (penonton, multistream), tanpa menunggu perubahan berikutnya.
+    for ev in initial {
+        if let Ok(json) = serde_json::to_string(&ev) {
+            if socket.send(Message::Text(json.into())).await.is_err() {
+                return;
+            }
         }
     }
     loop {

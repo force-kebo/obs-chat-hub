@@ -1,8 +1,15 @@
-# Panduan obs-chat-hub v0.3.5
+# Panduan obs-chat-hub v0.6.0
 
 Server lokal untuk chat **YouTube**, **TikTok**, dan **Twitch** di OBS: overlay chat, overlay alert, jumpscare soundboard, dan sistem skin (tema), dikontrol dari satu panel. Peta semua folder ada di `README.md`.
 
-## 1. Yang baru di v0.3.5
+## 1. Yang baru di v0.5.0
+
+- **Multistream:** satu stream dari OBS diteruskan ke banyak platform lewat FFmpeg. Jalur horizontal **tanpa re-encode** (pass-through); re-encoder hanya aktif untuk target **vertical** (bagian 19).
+- **Panel kontrol berbasis popup:** semua panel pendukung dibuka lewat toolbar, dan monitor chat mendapat ruang terbesar (bagian 20).
+- Skrip OBS: opsi memulai/menghentikan multistream bersama streaming OBS.
+- Berkas baru `data/multistream.json` (otomatis dibuat). Skema `config.json` tidak berubah (bagian 21).
+
+## Yang baru di v0.3.5
 
 - **Dock:** auto-scroll diperbaiki dan ada dua tombol "ke bawah" yang independen (bagian 17).
 - **Emote** dari YouTube, TikTok, dan Twitch lebih tangguh (bagian 9).
@@ -20,13 +27,13 @@ Server lokal untuk chat **YouTube**, **TikTok**, dan **Twitch** di OBS: overlay 
 ## 2. Instalasi
 
 **A. Installer (disarankan)**
-1. Jalankan `obs-chat-hub-setup-0.3.5.exe`. Bawaannya dipasang per-pengguna (tanpa administrator) ke `%LOCALAPPDATA%\Programs\obs-chat-hub`.
+1. Jalankan `obs-chat-hub-setup-0.6.0.exe`. Bawaannya dipasang per-pengguna (tanpa administrator) ke `%LOCALAPPDATA%\Programs\obs-chat-hub`.
 2. Pada halaman **Lokasi OBS Studio**, periksa folder OBS yang terdeteksi (ubah bila OBS Anda terpasang di tempat lain, atau kosongkan untuk memakai folder cadangan).
 3. Selesai. Layar akhir menampilkan lokasi skrip OBS. Di OBS: **Tools > Scripts > +** lalu pilih file itu.
 
 Catatan skrip OBS: menyalin ke folder scripts bawaan OBS (di `Program Files`) butuh hak tulis. Jalankan installer sebagai administrator (atau pilih "semua pengguna") agar masuk ke sana. Jika tidak, skrip disalin ke `%APPDATA%\obs-studio\scripts` sebagai cadangan. Dalam kedua kasus Anda tetap perlu menambahkannya sekali lewat Tools > Scripts; installer tidak mengubah pengaturan OBS. Jika OBS sedang berjalan, installer memberi tahu agar OBS ditutup lalu dibuka lagi.
 
-**B. Portabel:** ekstrak `obs-chat-hub-0.3.5-portable.zip` ke folder mana saja (jangan di folder yang tidak bisa ditulis). Jalankan `obs-chat-hub.exe`.
+**B. Portabel:** ekstrak `obs-chat-hub-0.6.0-portable.zip` ke folder mana saja (jangan di folder yang tidak bisa ditulis). Jalankan `obs-chat-hub.exe`.
 
 **C. Dari kode sumber:** lihat bagian Build di `README.md`.
 
@@ -44,6 +51,7 @@ obs-chat-hub\
 │   ├── sounds\
 │   ├── themes\           tema pribadi, mis. data\themes\cyberpunk\
 │   ├── logs\
+│   ├── multistream.json   target multistream + stream key (RAHASIA)
 │   └── session_cache.json
 ├── obs-scripts\obs-chat-hub-launcher.lua
 └── docs\
@@ -211,6 +219,10 @@ Bentuk `sound` dan isi `pool`: `{"source":"local","file":"boo.mp3"}` atau `{"sou
 | Upload ditolak | Hanya `.mp3`, `.wav`, `.ogg` dengan isi audio asli dan maks 5 MB. |
 | URL ditolak | Harus `https://` dan domainnya ada di whitelist. |
 | Twitch tidak menampilkan Follow | Memang belum didukung (bagian 9). |
+| Multistream: target terus "Waiting OBS" | OBS belum mengirim ke ingest. Cek Server dan Stream Key di OBS sama dengan yang tertera di popup Multistream (bagian 19). |
+| Multistream: "FFmpeg tidak ditemukan" | Letakkan `ffmpeg.exe` di folder aplikasi (atau `ffmpeg\ffmpeg.exe`), atau isi lokasinya di Pengaturan lanjutan, lalu Deteksi ulang. |
+| Multistream: ingest Error "port dipakai" | Program lain memakai port ingest (bawaan 1935). Ubah port di Pengaturan lanjutan (saat semua target berhenti) dan di OBS. |
+| Multistream: target Reconnecting lalu Error | Platform menolak koneksi: periksa Server URL dan stream key, atau platform belum siap menerima stream. Setelah gagal berulang, target berhenti agar tidak membanjiri platform; perbaiki lalu Start lagi. |
 | Emote tampil sebagai kode teks (mis. `:wave:`) | Gambarnya gagal dimuat. Buka konsol browser untuk melihat alamatnya; periksa koneksi internet. |
 | Penonton aktif tampil `-` untuk satu platform | Platform belum terhubung, datanya belum ada, atau polling gagal. Platform seperti itu tidak ikut dijumlahkan. |
 | Monitor chat tidak mau turun ke bawah | Tombol **Chat terbaru** di sudut monitor. Auto-scroll berhenti saat Anda menggulir ke atas dan aktif lagi saat Anda kembali ke bawah. |
@@ -282,3 +294,98 @@ Penting: cara mengambil angka YouTube dan Twitch berasal dari struktur halaman d
 | `schema_version` config 0.2.0 menjadi 0.3.5 | Tidak ada. Berkas lama dibaca dengan nilai bawaan dan ditulis ulang bertipe 0.3.5 saat Anda mengubah pengaturan. Setelah itu berkas tidak bisa dibuka oleh versi lama |
 | Skin | Ganti isi folder `skin` (installer melakukannya). Tema Anda di `data\themes` tidak berubah |
 | Skrip OBS | Tidak berubah |
+
+## 19. Multistream (v0.5.0)
+
+### Cara kerja
+
+```
+OBS --RTMP lokal--> [ingest FFmpeg, -c copy] --+--> target horizontal: -c copy ---------> platform A
+                                               +--> target horizontal: -c copy ---------> platform B
+                                               +--> target vertical : crop/scale + encoder --> platform C (9:16)
+```
+
+- OBS mengirim **satu** stream ke aplikasi (alamat lokal). Aplikasi menjalankan satu proses FFmpeg per target.
+- **Horizontal Pass-Through:** video dan audio disalin apa adanya (`-c copy`). Tidak ada encode, jadi beban CPU/GPU hampir nol, dan kualitas serta bitrate sama dengan keluaran OBS.
+- **Vertical Re-Encode (opsional):** proses re-encode hanya berjalan untuk target yang Anda atur vertical (mis. TikTok Live atau YouTube Shorts 9:16). Isinya crop ke 9:16, scale ringan, dan encoder hardware otomatis (NVENC, AMF, atau QSV), dengan cadangan libx264 veryfast bila hardware tidak bisa dipakai. Audio tetap disalin.
+- Semuanya berjalan async dan terpisah dari chat, alert, dan soundboard.
+
+### Langkah pemakaian
+
+1. **Pasang FFmpeg** (tidak disertakan karena lisensinya terpisah). Unduh build Windows dari situs resmi atau mirror tepercaya, lalu letakkan `ffmpeg.exe` di folder aplikasi (atau `ffmpeg\ffmpeg.exe`), atau isi lokasinya di Pengaturan lanjutan.
+2. **Atur OBS** (sekali saja): *Settings > Stream > Service: Custom*. Isi **Server** dengan `rtmp://127.0.0.1:1935/live` dan **Stream Key** dengan `main` (nilai persisnya tertera di popup Multistream). Encoder harus **H.264** dengan audio **AAC**; keyframe interval 2 detik disarankan.
+3. **Atur platform (v0.6.0):** popup **Multistream** menampilkan tiga platform bawaan: YouTube, TikTok, Twitch. Klik **Atur** pada platform yang dipakai, lalu isi *Server URL* dan *stream key* dari dashboard platform (formulirnya ada di menu **Pengaturan** di bagian bawah popup). Mode selalu **Horizontal Pass-Through**; **Vertical Re-Encode** di-hold di v0.6.0 (lihat catatan di bawah).
+4. **Start:** centang platform yang ingin ikut (toggle di tiap kartu), lalu klik **Start Multistream**. Mulai streaming di OBS; target berpindah dari *Waiting OBS* ke *Connected*. Saat multistream berjalan, toggle platform langsung menjalankan atau menghentikan platform itu.
+5. **Stop:** tombol yang sama berubah menjadi **Stop Multistream**. Bila OBS berhenti streaming, target otomatis kembali ke *Waiting OBS* (proses FFmpeg-nya ditutup). Stop All juga bisa dijalankan otomatis oleh skrip OBS (di bawah).
+
+### Catatan v0.6.0: horizontal first
+
+- **Vertical Re-Encode di-hold** (bawaan nonaktif, `vertical_enabled = false` di `data/multistream.json`) demi stabilitas dan performa GPU. Target vertical lama tetap tersimpan tetapi tidak dijalankan; kartunya menampilkan tombol **Pakai Horizontal** untuk memindahkannya ke pass-through.
+- **FFmpeg tetap dipakai** untuk pass-through (`-c copy`, tanpa re-encode) dan tetap wajib terpasang untuk multistream.
+- **Target lama berplatform Facebook, Kick, atau Lainnya disembunyikan:** tidak tampil, tidak ikut Start, tidak memicu error; datanya tetap ada di `multistream.json`. Hanya YouTube, TikTok, dan Twitch yang bisa ditambah lewat panel.
+
+### Opsi vertical (di-hold di v0.6.0)
+
+| Opsi | Keterangan |
+|---|---|
+| Crop | Tengah, Kiri, Kanan, atau Atur sendiri (slider 0-100%). Mengambil bagian 9:16 dari video horizontal |
+| Resolusi | 1080x1920 (bawaan), 720x1280, 540x960 |
+| FPS | 24, 30, atau 60 |
+| Bitrate video | 500-20000 kbps (bawaan 4500) |
+| Encoder | Otomatis, NVENC, AMF, QSV, atau libx264 (CPU). Pilihan yang tidak bisa dipakai di komputer Anda otomatis jatuh ke libx264 |
+
+Encoder yang terpilih ditampilkan pada status target (mis. `encoder: libx264`). Tidak ada filter apa pun selain crop, scale, fps, dan format: tidak ada teks, logo, atau overlay pada keluaran.
+
+### Status
+
+| Status | Arti |
+|---|---|
+| Stopped | Tidak berjalan |
+| Waiting OBS | Aktif, menunggu OBS mengirim stream ke ingest |
+| Connecting | Sedang menyambung ke platform |
+| Connected | Stream sedang diteruskan |
+| Reconnecting | Koneksi ke platform gagal atau putus; mencoba lagi dengan jeda 2, 5, 10, lalu 20 detik |
+| Error | Gagal berulang (atau FFmpeg tidak ada, atau port ingest dipakai); berhenti sampai Anda memperbaiki dan menekan Start |
+
+### Skrip OBS (opsional)
+
+Di panel skrip `obs-chat-hub-launcher.lua` ada dua pilihan: **Start All saat streaming OBS dimulai** (bawaan mati) dan **Stop All saat streaming OBS berhenti** (bawaan hidup). Skrip memanggil API lokal aplikasi.
+
+### Penghentian bersih
+
+- Stop atau Stop All: stdin FFmpeg ditutup (FFmpeg menyelesaikan dan keluar), lalu dipaksa mati bila lewat beberapa detik.
+- Aplikasi ditutup (termasuk lewat OBS): semua proses FFmpeg dihentikan lebih dulu.
+- Aplikasi mati mendadak: proses FFmpeg berhenti sendiri dalam hitungan detik, karena pipe-nya putus. Tidak ada proses yatim.
+
+### Keamanan
+
+- Target dan stream key disimpan di `data/multistream.json`. Berkas ini tidak ikut paket, tidak ikut Git, dan tidak ditimpa saat update. Di Unix izinnya hanya untuk pemilik; di Windows keamanannya mengikuti izin folder tempat aplikasi dipasang, jadi hindari menyimpannya di folder yang bisa dibaca pengguna lain.
+- Stream key **tidak pernah** dikirim balik oleh API atau WebSocket (UI hanya menampilkan 4 karakter terakhir), dan disamarkan di pesan error.
+- Ingest hanya mendengarkan alamat lokal (`127.0.0.1`).
+- Batasan yang tidak bisa dihindari: argumen proses FFmpeg (yang memuat URL tujuan beserta key) terlihat oleh program lain di komputer Anda yang bisa melihat daftar proses.
+
+### Batasan dan catatan jujur
+
+- OBS harus mengirim **H.264 + AAC**. Jalur pass-through meneruskan persis apa yang dikirim OBS, jadi bitrate dan resolusi harus memenuhi batas tiap platform.
+- Hanya satu OBS yang bisa mengirim ke ingest pada satu waktu.
+- Satu target vertical = satu proses re-encode. Beberapa target vertical berarti beberapa encode (tiap target dijalankan terpisah).
+- Pengujian: jalur pass-through, vertical (libx264), status, penghentian, dan pemulihan error diuji dengan FFmpeg sungguhan memakai server RTMP tiruan. **Belum diuji**: koneksi ke platform sungguhan, serta encoder hardware NVENC/AMF/QSV pada GPU sungguhan (argumennya disusun dari dokumentasi FFmpeg dan dicek lewat encode uji singkat saat target dimulai; bila gagal, otomatis jatuh ke libx264).
+- Platform bisa mengubah syarat penerimaan stream (bitrate, keyframe, protokol RTMPS) sewaktu-waktu.
+
+## 20. Panel kontrol berbasis popup (v0.5.0)
+
+- Layar utama hanya berisi: **toolbar** tombol, **strip status koneksi** ringkas, **penonton aktif**, kontrol **TTS**, dan **monitor chat** yang mengisi sisa tinggi dock.
+- Tombol toolbar membuka popup: **Koneksi**, **URL OBS**, **Soundboard**, **Akses**, **Alert**, **Penonton** (pengaturan), **Sesi**, dan **Multistream**. Isi tiap popup sama dengan panel lamanya.
+- Tutup popup dengan **Esc**, tombol **x**, atau klik di luar kartu. Hanya satu popup terbuka sekaligus; fokus keyboard tetap di dalam popup dan kembali ke tombol pembuka saat ditutup.
+- Pengaturan di popup tetap tersimpan otomatis seperti sebelumnya. Strip koneksi bisa diklik untuk membuka popup Koneksi.
+- Tombol **Bawah dock** hanya muncul bila dock memang cukup pendek sehingga halamannya perlu digulir.
+
+## 21. Migrasi dari v0.3.5
+
+| Perubahan | Yang perlu dilakukan |
+|---|---|
+| `skin/` berubah (popup, modul Multistream) | Ganti seluruh isi `skin` (installer melakukannya). Tema Anda di `data\themes` tidak berubah |
+| `config.json` | Tidak berubah (skema 0.3.5) |
+| `data\multistream.json` baru | Dibuat otomatis berisi daftar target kosong |
+| FFmpeg | Hanya perlu bila memakai Multistream |
+| Skrip OBS | Opsional: muat ulang untuk melihat dua opsi multistream baru |

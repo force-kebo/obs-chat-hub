@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Panel Kontrol</title>
   <link rel="stylesheet" href="/skin/panel.css">
+  <link rel="stylesheet" href="/skin/multistream.css">
 </head>
 <body>
   <header>
@@ -12,6 +13,28 @@
     <span id="ws-state" class="pill off">WS terputus</span>
     <span id="save-state" class="pill" hidden></span>
   </header>
+
+  <section class="quick" aria-label="Aksi cepat">
+    <div class="quick-main">
+      <button type="button" id="qa-toggle" class="btn primary qa-toggle" aria-pressed="false">Start Multistream</button>
+      <button type="button" id="qa-mute" class="btn qa-mute" aria-pressed="false" title="Bisukan atau aktifkan kembali suara alert" disabled>Suara alert: ON</button>
+    </div>
+    <div id="qa-plat" class="quick-plat" role="group" aria-label="Platform yang ikut multistream"></div>
+    <div id="qa-hint" class="hint"></div>
+    <div id="qa-error" class="detail error" role="alert"></div>
+  </section>
+
+  <nav class="toolbar" aria-label="Alat live">
+    <button type="button" class="tool" data-open="modal-multistream">Multistream <span id="ms-badge" class="tool-badge" hidden></span></button>
+    <button type="button" class="tool" data-open="modal-soundboard">Soundboard</button>
+    <button type="button" class="tool" data-open="modal-alert">Alert</button>
+  </nav>
+
+  <section class="strip" aria-label="Status koneksi">
+    <button type="button" class="strip-item" data-open="modal-koneksi" title="Buka Koneksi"><span class="dot" data-sdot="youtube"></span>YouTube <small data-sstate="youtube">Terputus</small></button>
+    <button type="button" class="strip-item" data-open="modal-koneksi" title="Buka Koneksi"><span class="dot" data-sdot="tiktok"></span>TikTok <small data-sstate="tiktok">Terputus</small></button>
+    <button type="button" class="strip-item" data-open="modal-koneksi" title="Buka Koneksi"><span class="dot" data-sdot="twitch"></span>Twitch <small data-sstate="twitch">Terputus</small></button>
+  </section>
 
   <section class="viewers" aria-live="polite">
     <div class="vtotal"><span>Penonton aktif</span><strong id="v-total">-</strong></div>
@@ -22,126 +45,6 @@
     </div>
     <div id="v-note" class="hint"></div>
   </section>
-
-  <details class="sec" open>
-    <summary>URL untuk OBS</summary>
-    <div class="urlrow"><span>Panel (Custom Browser Dock)</span><input readonly id="url-panel" aria-label="URL panel"></div>
-    <div class="urlrow"><span>Chat (Browser Source)</span><select id="theme-chat" aria-label="Tema chat"></select><input readonly id="url-chat" aria-label="URL overlay chat"></div>
-    <div class="urlrow"><span>Alert + suara (Browser Source)</span><select id="theme-alerts" aria-label="Tema alert"></select><input readonly id="url-alerts" aria-label="URL overlay alert"></div>
-    <p class="hint">Klik kotak URL untuk memilih semuanya, salin dengan Ctrl+C, lalu tempel di OBS. Tema milik Anda ada di folder data\themes; tema bawaan di skin\themes.</p>
-    <button type="button" id="themes-reload" class="btn small">Muat ulang daftar tema</button>
-  </details>
-
-  <details class="sec" open>
-    <summary>Koneksi</summary>
-    <form class="conn" data-platform="youtube" autocomplete="off">
-      <div class="conn-head"><span class="dot" data-dot="youtube"></span><strong class="c-youtube">YouTube</strong><span class="state" data-state="youtube">Terputus</span></div>
-      <div class="conn-row">
-        <input name="input" placeholder="URL atau Video ID" spellcheck="false" aria-label="URL atau Video ID YouTube">
-        <button type="submit" class="btn primary">Connect</button>
-        <button type="button" class="btn" data-disconnect>Disconnect</button>
-      </div>
-      <div class="detail" data-detail="youtube"></div>
-    </form>
-    <form class="conn" data-platform="tiktok" autocomplete="off">
-      <div class="conn-head"><span class="dot" data-dot="tiktok"></span><strong class="c-tiktok">TikTok</strong><span class="state" data-state="tiktok">Terputus</span></div>
-      <div class="conn-row">
-        <input name="input" placeholder="@username" spellcheck="false" aria-label="Username TikTok">
-        <button type="submit" class="btn primary">Connect</button>
-        <button type="button" class="btn" data-disconnect>Disconnect</button>
-      </div>
-      <div class="detail" data-detail="tiktok"></div>
-    </form>
-    <form class="conn" data-platform="twitch" autocomplete="off">
-      <div class="conn-head"><span class="dot" data-dot="twitch"></span><strong class="c-twitch">Twitch</strong><span class="state" data-state="twitch">Terputus</span></div>
-      <div class="conn-row">
-        <input name="input" placeholder="nama channel" spellcheck="false" aria-label="Nama channel Twitch">
-        <button type="submit" class="btn primary">Connect</button>
-        <button type="button" class="btn" data-disconnect>Disconnect</button>
-      </div>
-      <div class="detail" data-detail="twitch"></div>
-    </form>
-  </details>
-
-  <details class="sec" open>
-    <summary>Soundboard</summary>
-    <div class="row">
-      <label class="check"><input type="checkbox" id="sb-enabled"> Aktif</label>
-      <button type="button" id="sb-stop" class="btn danger">Stop / Cut</button>
-    </div>
-    <div class="row">
-      <label class="grow">Volume <input type="range" id="sb-volume" min="0" max="100" step="1"></label>
-      <span id="sb-volume-label" class="muted">80%</span>
-    </div>
-    <div class="row two">
-      <label>Cooldown global (detik) <input type="number" id="sb-cd-global" min="0" max="3600" step="1"></label>
-      <label>Cooldown per-user (detik) <input type="number" id="sb-cd-user" min="0" max="3600" step="1"></label>
-    </div>
-
-    <h3>Command</h3>
-    <div id="commands"></div>
-    <button type="button" id="cmd-add" class="btn">+ Command</button>
-
-    <h3>Pustaka suara</h3>
-    <div class="row">
-      <input type="file" id="sound-file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg">
-      <button type="button" id="sound-upload" class="btn primary">Upload</button>
-    </div>
-    <div id="sound-msg" class="detail"></div>
-    <div id="sound-list" class="list"></div>
-
-    <h3>URL audio (domain whitelist)</h3>
-    <textarea id="domains" rows="2" spellcheck="false" aria-label="Domain whitelist, satu per baris"></textarea>
-    <div class="row">
-      <input id="url-test" placeholder="https://www.myinstants.com/media/sounds/..." spellcheck="false">
-      <button type="button" id="url-test-btn" class="btn">Tes URL</button>
-    </div>
-    <p class="hint">Suara dimainkan oleh halaman alerts.html (pasang sebagai Browser Source di OBS). Hanya file hasil upload atau URL dari domain whitelist yang diizinkan.</p>
-  </details>
-
-  <details class="sec">
-    <summary>Akses command</summary>
-    <div class="acc" data-access="youtube"><strong class="c-youtube">YouTube</strong>
-      <select data-field="mode"><option value="off">Off</option><option value="supporter">Member / supporter</option><option value="all">Semua chat</option></select>
-      <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
-    <div class="acc" data-access="tiktok"><strong class="c-tiktok">TikTok</strong>
-      <select data-field="mode"><option value="off">Off</option><option value="supporter">Follow + Gift</option><option value="all">Semua chat</option></select>
-      <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
-    <div class="acc" data-access="twitch"><strong class="c-twitch">Twitch</strong>
-      <select data-field="mode"><option value="off">Off</option><option value="supporter">Sub / supporter</option><option value="all">Semua chat</option></select>
-      <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
-    <label class="check"><input type="checkbox" id="acc-mods"> Moderator selalu boleh</label>
-    <p class="hint">Strict: hanya yang terbukti supporter. Fallback: selama belum ada satu pun data supporter di sesi ini, semua chat boleh; setelah itu berlaku Strict. Owner selalu boleh, kecuali mode Off.</p>
-  </details>
-
-  <details class="sec">
-    <summary>Alert</summary>
-    <label class="check"><input type="checkbox" id="al-enabled"> Alert aktif</label>
-    <div class="row wrap">
-      <label class="check"><input type="checkbox" data-alert="sub"> Sub</label>
-      <label class="check"><input type="checkbox" data-alert="follow"> Follow</label>
-      <label class="check"><input type="checkbox" data-alert="gift"> Gift</label>
-      <label class="check"><input type="checkbox" data-alert="super_chat"> Super Chat</label>
-      <label class="check"><input type="checkbox" data-alert="bits"> Bits</label>
-    </div>
-  </details>
-
-  <details class="sec">
-    <summary>Penonton aktif</summary>
-    <label class="check"><input type="checkbox" id="vw-enabled"> Hitung penonton aktif</label>
-    <div class="row wrap">
-      <label class="check"><input type="checkbox" id="vw-youtube"> YouTube (polling)</label>
-      <label class="check"><input type="checkbox" id="vw-twitch"> Twitch (polling)</label>
-    </div>
-    <label>Interval pembaruan (detik, 10-300) <input type="number" id="vw-interval" min="10" max="300" step="1"></label>
-    <p class="hint">Yang dihitung adalah penonton yang sedang menonton sekarang, bukan total kumulatif. TikTok dibaca dari stream-nya. YouTube dan Twitch diambil berkala lewat jalur tidak resmi, jadi bisa tidak tersedia; platform tanpa data tidak ikut dijumlahkan.</p>
-  </details>
-
-  <details class="sec">
-    <summary>Sesi supporter</summary>
-    <div id="session" class="muted"></div>
-    <button type="button" id="session-reset" class="btn">Reset sesi</button>
-  </details>
 
   <section class="tts">
     <button id="tts-toggle" class="btn" aria-pressed="false">TTS: OFF</button>
@@ -157,9 +60,253 @@
     </div>
   </section>
 
+  <nav class="toolbar toolbar-secondary" aria-label="Pengaturan">
+    <span class="toolbar-label">Pengaturan</span>
+    <button type="button" class="tool" data-open="modal-koneksi">Koneksi</button>
+    <button type="button" class="tool" data-open="modal-url">URL OBS</button>
+    <button type="button" class="tool" data-open="modal-akses">Akses</button>
+    <button type="button" class="tool" data-open="modal-penonton">Penonton</button>
+    <button type="button" class="tool" data-open="modal-sesi">Sesi</button>
+  </nav>
+
   <button type="button" id="btn-dock-bottom" class="jump jump-dock is-bottom" title="Gulir ke bagian paling bawah dock">&#8595; Bawah dock</button>
 
+  <div class="modal" id="modal-koneksi" role="dialog" aria-modal="true" aria-labelledby="t-modal-koneksi" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h2 id="t-modal-koneksi">Koneksi</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <form class="conn" data-platform="youtube" autocomplete="off">
+          <div class="conn-head"><span class="dot" data-dot="youtube"></span><strong class="c-youtube">YouTube</strong><span class="state" data-state="youtube">Terputus</span></div>
+          <div class="conn-row">
+            <input name="input" placeholder="URL atau Video ID" spellcheck="false" aria-label="URL atau Video ID YouTube">
+            <button type="submit" class="btn primary">Connect</button>
+            <button type="button" class="btn" data-disconnect>Disconnect</button>
+          </div>
+          <div class="detail" data-detail="youtube"></div>
+        </form>
+        <form class="conn" data-platform="tiktok" autocomplete="off">
+          <div class="conn-head"><span class="dot" data-dot="tiktok"></span><strong class="c-tiktok">TikTok</strong><span class="state" data-state="tiktok">Terputus</span></div>
+          <div class="conn-row">
+            <input name="input" placeholder="@username" spellcheck="false" aria-label="Username TikTok">
+            <button type="submit" class="btn primary">Connect</button>
+            <button type="button" class="btn" data-disconnect>Disconnect</button>
+          </div>
+          <div class="detail" data-detail="tiktok"></div>
+        </form>
+        <form class="conn" data-platform="twitch" autocomplete="off">
+          <div class="conn-head"><span class="dot" data-dot="twitch"></span><strong class="c-twitch">Twitch</strong><span class="state" data-state="twitch">Terputus</span></div>
+          <div class="conn-row">
+            <input name="input" placeholder="nama channel" spellcheck="false" aria-label="Nama channel Twitch">
+            <button type="submit" class="btn primary">Connect</button>
+            <button type="button" class="btn" data-disconnect>Disconnect</button>
+          </div>
+          <div class="detail" data-detail="twitch"></div>
+        </form>
+  
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="modal-url" role="dialog" aria-modal="true" aria-labelledby="t-modal-url" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h2 id="t-modal-url">URL untuk OBS</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <div class="urlrow"><span>Panel (Custom Browser Dock)</span><input readonly id="url-panel" aria-label="URL panel"></div>
+        <div class="urlrow"><span>Chat (Browser Source)</span><select id="theme-chat" aria-label="Tema chat"></select><input readonly id="url-chat" aria-label="URL overlay chat"></div>
+        <div class="urlrow"><span>Alert + suara (Browser Source)</span><select id="theme-alerts" aria-label="Tema alert"></select><input readonly id="url-alerts" aria-label="URL overlay alert"></div>
+        <p class="hint">Klik kotak URL untuk memilih semuanya, salin dengan Ctrl+C, lalu tempel di OBS. Tema milik Anda ada di folder data\themes; tema bawaan di skin\themes.</p>
+        <button type="button" id="themes-reload" class="btn small">Muat ulang daftar tema</button>
+  
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="modal-soundboard" role="dialog" aria-modal="true" aria-labelledby="t-modal-soundboard" hidden>
+    <div class="modal-card modal-wide">
+      <div class="modal-head"><h2 id="t-modal-soundboard">Soundboard</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <div class="row">
+          <label class="check"><input type="checkbox" id="sb-enabled"> Aktif</label>
+          <button type="button" id="sb-stop" class="btn danger">Stop / Cut</button>
+        </div>
+        <div class="row">
+          <label class="grow">Volume <input type="range" id="sb-volume" min="0" max="100" step="1"></label>
+          <span id="sb-volume-label" class="muted">80%</span>
+        </div>
+        <div class="row two">
+          <label>Cooldown global (detik) <input type="number" id="sb-cd-global" min="0" max="3600" step="1"></label>
+          <label>Cooldown per-user (detik) <input type="number" id="sb-cd-user" min="0" max="3600" step="1"></label>
+        </div>
+
+        <h3>Command</h3>
+        <div id="commands"></div>
+        <button type="button" id="cmd-add" class="btn">+ Command</button>
+
+        <h3>Pustaka suara</h3>
+        <div class="row">
+          <input type="file" id="sound-file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg">
+          <button type="button" id="sound-upload" class="btn primary">Upload</button>
+        </div>
+        <div id="sound-msg" class="detail"></div>
+        <div id="sound-list" class="list"></div>
+
+        <h3>URL audio (domain whitelist)</h3>
+        <textarea id="domains" rows="2" spellcheck="false" aria-label="Domain whitelist, satu per baris"></textarea>
+        <div class="row">
+          <input id="url-test" placeholder="https://www.myinstants.com/media/sounds/..." spellcheck="false">
+          <button type="button" id="url-test-btn" class="btn">Tes URL</button>
+        </div>
+        <p class="hint">Suara dimainkan oleh halaman alerts.html (pasang sebagai Browser Source di OBS). Hanya file hasil upload atau URL dari domain whitelist yang diizinkan.</p>
+  
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="modal-akses" role="dialog" aria-modal="true" aria-labelledby="t-modal-akses" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h2 id="t-modal-akses">Akses command</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <div class="acc" data-access="youtube"><strong class="c-youtube">YouTube</strong>
+          <select data-field="mode"><option value="off">Off</option><option value="supporter">Member / supporter</option><option value="all">Semua chat</option></select>
+          <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
+        <div class="acc" data-access="tiktok"><strong class="c-tiktok">TikTok</strong>
+          <select data-field="mode"><option value="off">Off</option><option value="supporter">Follow + Gift</option><option value="all">Semua chat</option></select>
+          <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
+        <div class="acc" data-access="twitch"><strong class="c-twitch">Twitch</strong>
+          <select data-field="mode"><option value="off">Off</option><option value="supporter">Sub / supporter</option><option value="all">Semua chat</option></select>
+          <select data-field="policy"><option value="strict">Strict</option><option value="fallback">Fallback</option></select></div>
+        <label class="check"><input type="checkbox" id="acc-mods"> Moderator selalu boleh</label>
+        <p class="hint">Strict: hanya yang terbukti supporter. Fallback: selama belum ada satu pun data supporter di sesi ini, semua chat boleh; setelah itu berlaku Strict. Owner selalu boleh, kecuali mode Off.</p>
+  
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="modal-alert" role="dialog" aria-modal="true" aria-labelledby="t-modal-alert" hidden>
+    <div class="modal-card modal-wide">
+      <div class="modal-head"><h2 id="t-modal-alert">Alert</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <label class="check"><input type="checkbox" id="al-enabled"> Alert aktif</label>
+        <div class="row wrap">
+          <label class="check"><input type="checkbox" data-alert="sub"> Sub</label>
+          <label class="check"><input type="checkbox" data-alert="follow"> Follow</label>
+          <label class="check"><input type="checkbox" data-alert="gift"> Gift</label>
+          <label class="check"><input type="checkbox" data-alert="super_chat"> Super Chat</label>
+          <label class="check"><input type="checkbox" data-alert="bits"> Bits</label>
+        </div>
+
+        <h3>Suara alert</h3>
+        <label class="check"><input type="checkbox" id="al-muted"> Bisukan semua suara alert (kartu alert tetap tampil)</label>
+        <div id="al-sounds"></div>
+        <div class="row">
+          <input type="file" id="al-file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg" aria-label="File suara alert">
+          <button type="button" id="al-upload" class="btn primary">Upload</button>
+        </div>
+        <div id="al-msg" class="detail"></div>
+        <p class="hint">Suara diputar oleh halaman alerts.html (Browser Source di OBS) saat kartu alert tampil, jadi alert yang menumpuk berbunyi bergantian. File .mp3, .wav, atau .ogg maks 5 MB; pustaka suaranya sama dengan Soundboard.</p>
+  
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="modal-penonton" role="dialog" aria-modal="true" aria-labelledby="t-modal-penonton" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h2 id="t-modal-penonton">Penonton aktif</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <label class="check"><input type="checkbox" id="vw-enabled"> Hitung penonton aktif</label>
+        <div class="row wrap">
+          <label class="check"><input type="checkbox" id="vw-youtube"> YouTube (polling)</label>
+          <label class="check"><input type="checkbox" id="vw-twitch"> Twitch (polling)</label>
+        </div>
+        <label>Interval pembaruan (detik, 10-300) <input type="number" id="vw-interval" min="10" max="300" step="1"></label>
+        <p class="hint">Yang dihitung adalah penonton yang sedang menonton sekarang, bukan total kumulatif. TikTok dibaca dari stream-nya. YouTube dan Twitch diambil berkala lewat jalur tidak resmi, jadi bisa tidak tersedia; platform tanpa data tidak ikut dijumlahkan.</p>
+  
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="modal-sesi" role="dialog" aria-modal="true" aria-labelledby="t-modal-sesi" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h2 id="t-modal-sesi">Sesi supporter</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <div id="session" class="muted"></div>
+        <button type="button" id="session-reset" class="btn">Reset sesi</button>
+  
+      </div>
+    </div>
+  </div>
+  <div class="modal" id="modal-multistream" role="dialog" aria-modal="true" aria-labelledby="t-modal-multistream" hidden>
+    <div class="modal-card modal-wide">
+      <div class="modal-head"><h2 id="t-modal-multistream">Multistream</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+    <div id="ms-ffmpeg" class="hint"></div>
+    <div class="ms-main">
+      <button type="button" id="ms-toggle" class="btn primary ms-toggle" aria-pressed="false">Start Multistream</button>
+      <div class="ms-ingest-state">Ingest OBS: <span id="ms-ingest-state" class="badge st-stopped">Stopped</span> <span id="ms-ingest-detail" class="hint"></span></div>
+    </div>
+    <div id="ms-summary" class="hint"></div>
+    <div id="ms-error" class="detail error" role="alert"></div>
+    <div id="ms-list" class="ms-list"></div>
+    <details id="ms-adv" class="ms-adv">
+      <summary>Pengaturan: URL &amp; key target, ingest OBS, FFmpeg</summary>
+    <form id="ms-form" class="ms-form" autocomplete="off" hidden>
+      <h3 id="ms-form-title">Atur target</h3>
+      <div class="row two">
+        <label>Nama <input id="ms-f-name" maxlength="40" required></label>
+        <label>Platform
+          <select id="ms-f-platform" disabled>
+            <option value="youtube">YouTube</option><option value="tiktok">TikTok</option><option value="twitch">Twitch</option>
+          </select>
+        </label>
+      </div>
+      <label>Server URL (rtmp:// atau rtmps://) <input id="ms-f-url" placeholder="rtmp://... (dari dashboard platform)" spellcheck="false" required></label>
+      <label>Stream key <input id="ms-f-key" type="password" autocomplete="new-password" spellcheck="false"></label>
+      <label id="ms-mode-wrap" hidden>Mode
+        <select id="ms-f-mode">
+          <option value="horizontal_passthrough">Horizontal Pass-Through (tanpa re-encode)</option>
+          <option value="vertical_reencode">Vertical Re-Encode (9:16)</option>
+        </select>
+      </label>
+      <div id="ms-vertical" class="ms-vertical" hidden>
+        <div class="hint">Re-encode hanya berjalan untuk target ini. Crop 9:16 dan scale ringan; encoder hardware dipilih otomatis (cadangan libx264 veryfast).</div>
+        <div class="row two">
+          <label>Crop
+            <select id="ms-f-crop"><option value="center">Tengah</option><option value="left">Kiri</option><option value="right">Kanan</option><option value="custom">Atur sendiri</option></select>
+          </label>
+          <label>Resolusi
+            <select id="ms-f-res"><option value="1080x1920">1080 x 1920</option><option value="720x1280">720 x 1280</option><option value="540x960">540 x 960</option></select>
+          </label>
+        </div>
+        <label id="ms-x-wrap" hidden>Posisi crop horizontal: <span id="ms-f-x-label">50</span>% <input id="ms-f-x" type="range" min="0" max="100" step="1" value="50"></label>
+        <div class="row two">
+          <label>FPS <select id="ms-f-fps"><option value="30">30</option><option value="60">60</option><option value="24">24</option></select></label>
+          <label>Bitrate video (kbps) <input id="ms-f-kbps" type="number" min="500" max="20000" step="100" value="4500"></label>
+        </div>
+        <label>Encoder
+          <select id="ms-f-enc"><option value="auto">Otomatis (NVENC / AMF / QSV, cadangan x264)</option><option value="nvenc">NVENC</option><option value="amf">AMF</option><option value="qsv">QSV</option><option value="x264">libx264 (CPU)</option></select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="ms-f-enabled" checked> Ikut Start</label>
+      <div class="row"><button type="submit" class="btn primary" id="ms-save">Simpan</button><button type="button" class="btn" id="ms-cancel">Batal</button><button type="button" class="btn" id="ms-delete" hidden>Hapus target</button></div>
+    </form>
+    <div class="ms-ingest">
+      <div class="hint">Di OBS: Settings &gt; Stream &gt; Service: <b>Custom</b>, lalu isi dua kolom ini. OBS mengirim satu stream ke sini; aplikasi meneruskannya (tanpa re-encode) ke semua platform yang aktif.</div>
+      <div class="ms-ingest-grid">
+        <label>Server <input readonly id="ms-ingest-url" aria-label="Server ingest untuk OBS"></label>
+        <label>Stream Key <input readonly id="ms-ingest-key" aria-label="Stream key ingest untuk OBS"></label>
+      </div>
+    </div>
+    <h3>Lanjutan</h3>
+      <label>Lokasi ffmpeg (kosong = otomatis) <input id="ms-s-ffmpeg" placeholder="C:\ffmpeg\bin\ffmpeg.exe" spellcheck="false"></label>
+      <div class="row two">
+        <label>Port ingest <input id="ms-s-port" type="number" min="1024" max="65535"></label>
+        <label>App <input id="ms-s-app" maxlength="40"></label>
+      </div>
+      <label>Key ingest <input id="ms-s-key" maxlength="40"></label>
+      <div class="row"><button type="button" class="btn" id="ms-s-save">Simpan pengaturan</button><button type="button" class="btn" id="ms-s-detect">Deteksi ulang FFmpeg</button></div>
+      <div class="hint">Pengaturan hanya bisa diubah saat semua target berhenti.</div>
+    </details>
+      </div>
+    </div>
+  </div>
+
   <script src="/skin/common.js"></script>
+  <script src="/skin/modals.js"></script>
   <script src="/skin/panel.js"></script>
+  <script src="/skin/multistream.js"></script>
 </body>
 </html>

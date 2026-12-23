@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - konfigurasi pengguna (skema config 0.3.5; berkas 0.2.0 lama tetap terbaca) (`data/config.json`), validasi, dan path data.
+//! obs-chat-hub v0.6.0 - konfigurasi pengguna (skema config tetap 0.3.5; berkas 0.2.0 lama tetap terbaca) (`data/config.json`), validasi, dan path data.
 //! Data pengguna dipisah dari binary: semuanya di folder `data/`.
 
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Platform, SoundSource};
+use crate::models::{AlertKind, Platform, SoundSource};
 
 pub const SCHEMA_VERSION: &str = "0.3.5";
 
@@ -27,6 +27,7 @@ pub struct Paths {
     pub logs: PathBuf,
     pub config: PathBuf,
     pub session_cache: PathBuf,
+    pub multistream: PathBuf,
 }
 
 impl Paths {
@@ -54,6 +55,7 @@ impl Paths {
             logs: data.join("logs"),
             config: data.join("config.json"),
             session_cache: data.join("session_cache.json"),
+            multistream: data.join("multistream.json"),
             data,
         }
     }
@@ -206,16 +208,69 @@ impl Default for AlertKinds {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// Suara untuk satu jenis alert. Diputar oleh overlay `alerts.html` (browser source) saat kartu alert tampil;
+/// tidak ada pemutaran di luar halaman itu.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertSound {
+    pub enabled: bool,
+    pub sound: Option<SoundSource>,
+    pub volume: f32,
+    /// Jeda minimal antar suara jenis ini. Alert tetap tampil; hanya suaranya yang dilewati.
+    pub cooldown_ms: u64,
+}
+
+impl Default for AlertSound {
+    fn default() -> Self {
+        Self { enabled: false, sound: None, volume: 0.8, cooldown_ms: 3_000 }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlertSounds {
+    /// Mute global: semua suara alert dilewati (kartu alert tetap tampil).
+    pub muted: bool,
+    pub sub: AlertSound,
+    pub follow: AlertSound,
+    pub gift: AlertSound,
+    pub super_chat: AlertSound,
+    pub bits: AlertSound,
+}
+
+impl AlertSounds {
+    pub fn for_kind(&self, kind: AlertKind) -> &AlertSound {
+        match kind {
+            AlertKind::Sub => &self.sub,
+            AlertKind::Follow => &self.follow,
+            AlertKind::Gift => &self.gift,
+            AlertKind::SuperChat => &self.super_chat,
+            AlertKind::Bits => &self.bits,
+        }
+    }
+
+    fn each_mut(&mut self) -> [(&'static str, &mut AlertSound); 5] {
+        [
+            ("sub", &mut self.sub),
+            ("follow", &mut self.follow),
+            ("gift", &mut self.gift),
+            ("super_chat", &mut self.super_chat),
+            ("bits", &mut self.bits),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AlertsConfig {
     pub enabled: bool,
     pub kinds: AlertKinds,
+    pub sounds: AlertSounds,
 }
 
 impl Default for AlertsConfig {
     fn default() -> Self {
-        Self { enabled: true, kinds: AlertKinds::default() }
+        Self { enabled: true, kinds: AlertKinds::default(), sounds: AlertSounds::default() }
     }
 }
 
@@ -434,6 +489,24 @@ impl Config {
             }
         }
 
+        for (name, s) in self.alerts.sounds.each_mut() {
+            if !s.volume.is_finite() {
+                return Err(format!("alert {name}: volume tidak valid"));
+            }
+            s.volume = s.volume.clamp(0.0, 1.0);
+            if s.cooldown_ms > MAX_COOLDOWN_MS {
+                return Err(format!("alert {name}: cooldown maksimal 3.600.000 ms"));
+            }
+            let checked = match &s.sound {
+                Some(src) => Some(validate_sound(src, &domains).map_err(|e| format!("alert {name}: {e}"))?),
+                None => None,
+            };
+            s.sound = checked;
+            if s.enabled && s.sound.is_none() {
+                return Err(format!("alert {name}: pilih file suara dulu"));
+            }
+        }
+
         if self.session.ttl_hours == 0 || self.session.ttl_hours > 168 {
             return Err("session.ttl_hours harus 1-168".into());
         }
@@ -592,6 +665,49 @@ mod tests {
         let old = old.validate().unwrap();
         assert!(old.viewers.enabled && old.soundboard.enabled);
         assert_eq!(old.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn alert_sounds_default_off_and_old_files_still_load() {
+        let c = Config::default().validate().unwrap();
+        assert!(!c.alerts.sounds.muted);
+        for k in [AlertKind::Sub, AlertKind::Follow, AlertKind::Gift, AlertKind::SuperChat, AlertKind::Bits] {
+            let a = c.alerts.sounds.for_kind(k);
+            assert!(!a.enabled && a.sound.is_none() && a.cooldown_ms == 3_000 && a.volume == 0.8, "{k:?}");
+        }
+        // Berkas config sebelum bagian sounds ada tetap terbaca, nilai lamanya utuh.
+        let old: Config = serde_json::from_str(r#"{"schema_version":"0.3.5","alerts":{"enabled":false,"kinds":{"sub":false}}}"#).unwrap();
+        let old = old.validate().unwrap();
+        assert!(!old.alerts.enabled && !old.alerts.kinds.sub && !old.alerts.sounds.muted);
+    }
+
+    #[test]
+    fn alert_sound_validation() {
+        let local = |f: &str| Some(SoundSource::Local { file: f.into() });
+        let mut c = Config::default();
+        c.alerts.sounds.gift = AlertSound { enabled: true, sound: local("boo.mp3"), volume: 3.0, cooldown_ms: 500 };
+        let ok = c.clone().validate().unwrap();
+        assert_eq!(ok.alerts.sounds.gift.volume, 1.0, "volume dijepit ke 0..1");
+        assert_eq!(ok.alerts.sounds.for_kind(AlertKind::Gift).sound, local("boo.mp3"));
+
+        let mut bad = c.clone();
+        bad.alerts.sounds.gift.sound = None; // aktif tanpa file
+        assert!(bad.validate().is_err());
+        let mut bad = c.clone();
+        bad.alerts.sounds.gift.sound = local("../x.mp3");
+        assert!(bad.validate().is_err());
+        let mut bad = c.clone();
+        bad.alerts.sounds.gift.sound = Some(SoundSource::Url { url: "https://evil.example/x.mp3".into() });
+        assert!(bad.validate().is_err());
+        let mut good = c.clone();
+        good.alerts.sounds.gift.sound = Some(SoundSource::Url { url: "https://www.myinstants.com/media/sounds/a.mp3".into() });
+        assert!(good.validate().is_ok());
+        let mut bad = c.clone();
+        bad.alerts.sounds.bits.volume = f32::NAN;
+        assert!(bad.validate().is_err());
+        let mut bad = c;
+        bad.alerts.sounds.sub.cooldown_ms = MAX_COOLDOWN_MS + 1;
+        assert!(bad.validate().is_err());
     }
 
     #[test]

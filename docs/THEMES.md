@@ -1,4 +1,4 @@
-# Membuat dan mengubah skin (tema) - obs-chat-hub v0.3.5
+# Membuat dan mengubah skin (tema) - obs-chat-hub v0.5.0
 
 Tampilan overlay chat dan alert sepenuhnya ditentukan oleh **tema**. Mengganti tema tidak butuh build ulang, cukup edit file lalu refresh cache Browser Source di OBS.
 

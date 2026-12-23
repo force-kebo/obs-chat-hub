@@ -1,4 +1,4 @@
-/* obs-chat-hub v0.3.5 - bagian bersama halaman skin: tema, WebSocket, render emote, pemutar SFX.
+/* obs-chat-hub v0.6.0 - bagian bersama halaman skin: tema, WebSocket, render emote, pemutar SFX.
    Dipakai chat.html, alerts.html, dan index.html (panel kontrol). */
 (function (global) {
   'use strict';
@@ -129,7 +129,26 @@
     };
   }
 
-  /* Satu jalur WebSocket (/ws) untuk chat, alert, dan event suara. Reconnect otomatis. */
+  /* Listener tambahan untuk modul lain (mis. multistream) pada jalur WebSocket yang sama. */
+  var listeners = [];
+  function listen(fn) { listeners.push(fn); }
+
+  /* Panggilan API JSON sederhana; melempar Error berisi pesan dari server. */
+  function api(method, path, body) {
+    var opts = { method: method, headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+        return data;
+      });
+    });
+  }
+
+  /* Satu jalur WebSocket (/ws) untuk chat, alert, event suara, dan multistream. Reconnect otomatis. */
   function connect(onEvent, onState) {
     if (location.protocol === 'file:') {
       console.warn('[obs-chat-hub] Buka halaman ini lewat http://127.0.0.1:3939/skin/ (bukan file://).');
@@ -143,7 +162,10 @@
       ws.onmessage = function (ev) {
         var data;
         try { data = JSON.parse(ev.data); } catch (e) { return; }
-        if (data && typeof data.type === 'string') onEvent(data);
+        if (data && typeof data.type === 'string') {
+          onEvent(data);
+          listeners.forEach(function (fn) { try { fn(data); } catch (e) { console.error(e); } });
+        }
       };
       ws.onclose = function () {
         if (onState) onState(false);
@@ -246,5 +268,5 @@
     };
   }
 
-  global.HubCommon = { createFollower: createFollower, loadTheme: loadTheme, connect: connect, renderParts: renderParts, plainText: plainText, createSfx: createSfx };
+  global.HubCommon = { api: api, listen: listen, createFollower: createFollower, loadTheme: loadTheme, connect: connect, renderParts: renderParts, plainText: plainText, createSfx: createSfx };
 })(window);

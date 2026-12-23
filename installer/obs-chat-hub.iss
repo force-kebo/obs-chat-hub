@@ -1,14 +1,14 @@
-; obs-chat-hub v0.3.5 - installer sekali klik (Inno Setup 6)
+; obs-chat-hub v0.6.0 - installer sekali klik (Inno Setup 6)
 ; Build: jalankan installer\build-release.ps1 (otomatis menyusun paket lalu memanggil ISCC).
-; Manual: ISCC.exe /DStageDir="C:\jalur\dist\obs-chat-hub-0.3.5" /DOutDir="C:\jalur\dist" installer\obs-chat-hub.iss
+; Manual: ISCC.exe /DStageDir="C:\jalur\dist\obs-chat-hub-0.6.0" /DOutDir="C:\jalur\dist" installer\obs-chat-hub.iss
 ;
 ; Paket hanya berisi: exe release (hasil optimasi), skin, skrip OBS, dokumentasi, config awal.
 ; Folder data pengguna (config, suara, tema, log) TIDAK pernah ditimpa atau dihapus saat update.
 
 #define AppName "obs-chat-hub"
-#define AppVersion "0.3.5"
+#define AppVersion "0.6.0"
 #ifndef StageDir
-  #define StageDir "..\dist\obs-chat-hub-0.3.5"
+  #define StageDir "..\dist\obs-chat-hub-0.6.0"
 #endif
 #ifndef OutDir
   #define OutDir "..\dist"

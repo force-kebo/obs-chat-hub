@@ -1,4 +1,4 @@
-/* obs-chat-hub v0.3.5 - panel kontrol (Custom Browser Dock) */
+/* obs-chat-hub v0.6.0 - panel kontrol (Custom Browser Dock) */
 :root {
   --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e8ebf1; --muted: #8a93a6;
   --yt: #ff4e45; --tt: #25f4ee; --tw: #b48cff; --ok: #3ddc84; --warn: #ffb020; --bad: #ff6b6b;
@@ -126,3 +126,69 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-vi
 .urlrow { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
 .urlrow > span { color: var(--muted); font-size: 12px; }
 .urlrow input[readonly] { width: 100%; font-family: Consolas, monospace; font-size: 12px; cursor: text; }
+
+/* ══ v0.5.0: layout ringkas + popup ══ */
+html { height: 100%; }
+body { height: 100vh; min-height: 360px; padding: 8px; }
+body.modal-open { overflow: hidden; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px; }
+.tool {
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.tool:hover { border-color: #4a5266; }
+.tool:focus-visible, .strip-item:focus-visible, .modal-close:focus-visible { outline: 2px solid #5b8cff; outline-offset: 1px; }
+.tool-badge { display: inline-block; min-width: 16px; padding: 0 5px; margin-left: 4px; border-radius: 999px; background: #1d5c3a; color: #fff; font-size: 11px; text-align: center; }
+.tool-badge[hidden] { display: none; }
+
+.strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.strip-item {
+  display: inline-flex; align-items: center; gap: 6px; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.strip-item small { color: var(--muted); }
+
+/* v0.6.0: aksi cepat di atas (alur live harian), pengaturan sekunder dipisah di bawah monitor chat */
+.quick { display: flex; flex-direction: column; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.quick-main { display: flex; gap: 6px; flex-wrap: wrap; }
+.qa-toggle { flex: 1 1 160px; font-weight: 600; padding: 8px 12px; }
+.qa-toggle[aria-pressed="true"] { background: #7a2430; border-color: #b0394a; }
+.qa-mute { flex: 0 0 auto; padding: 8px 12px; }
+.qa-mute[aria-pressed="true"] { background: #7a2430; border-color: #b0394a; }
+.qa-mute:disabled { opacity: .5; cursor: default; }
+.quick-plat { display: flex; flex-wrap: wrap; gap: 6px; }
+.qa-plat {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line);
+  border-radius: 999px; background: var(--bg); font-size: 12px; cursor: pointer;
+}
+.qa-plat.is-on { border-color: #3b5fc4; }
+.qa-plat.is-live { border-color: var(--ok); }
+.qa-plat.is-bad { border-color: var(--bad); }
+.qa-plat small { color: var(--muted); }
+.qa-plat.is-empty { border-style: dashed; color: var(--muted); font: inherit; font-size: 12px; }
+.qa-plat input:disabled { cursor: default; }
+.quick .hint { margin: 0; }
+.quick .detail:empty { display: none; }
+.toolbar-secondary { align-items: center; padding-top: 6px; border-top: 1px solid var(--line); }
+.toolbar-secondary .tool { font-size: 11px; color: var(--muted); }
+.toolbar-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-right: 2px; }
+
+/* Monitor chat mengisi sisa tinggi dock. Posisi absolut agar punya tinggi pasti dan scroll sendiri. */
+.chatsec { flex: 1 1 auto; min-height: 0; }
+.chatwrap { flex: 1 1 auto; min-height: 160px; }
+#chat { position: absolute; inset: 0; height: auto; min-height: 0; resize: none; }
+
+/* Popup */
+.modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 10px; background: rgba(0, 0, 0, .62); }
+.modal[hidden] { display: none; }
+.modal-card {
+  width: min(480px, 100%); max-height: calc(100vh - 20px); display: flex; flex-direction: column;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, .6);
+}
+.modal-card.modal-wide { width: min(640px, 100%); }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.modal-head h2 { margin: 0; font-size: 14px; letter-spacing: .03em; }
+.modal-close { background: transparent; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; width: 28px; height: 28px; font-size: 18px; line-height: 1; cursor: pointer; }
+.modal-close:hover { color: var(--text); border-color: #4a5266; }
+.modal-body { overflow: auto; padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 8px; overscroll-behavior: contain; }

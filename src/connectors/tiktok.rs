@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - konektor TikTok Live (crate `piratetok-live-rs`). Stream dihentikan
+//! obs-chat-hub v0.6.0 - konektor TikTok Live (crate `piratetok-live-rs`). Stream dihentikan
 //! otomatis saat `TikTokLiveStream` di-drop (task internalnya di-abort).
 //!
 //! Sinyal supporter TikTok: Follow, Gift, Subscribe (session cache) + penanda

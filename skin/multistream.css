@@ -1,0 +1,42 @@
+/* obs-chat-hub v0.6.0 - gaya popup Multistream */
+.hint.warn { color: var(--warn); }
+.ms-ingest { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.ms-ingest-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; }
+.ms-ingest-grid label, .ms-form label, .ms-adv label { display: block; font-size: 12px; color: var(--muted); }
+.ms-ingest-grid input, .ms-form input:not([type="checkbox"]):not([type="range"]), .ms-form select, .ms-adv input { display: block; width: 100%; margin-top: 2px; font-family: inherit; }
+.ms-ingest input[readonly] { font-family: Consolas, monospace; font-size: 12px; }
+.ms-ingest-state { font-size: 12px; color: var(--muted); }
+
+.ms-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ms-toggle { flex: 0 0 auto; padding: 8px 16px; font-weight: 600; }
+.ms-main .ms-ingest-state { flex: 1 1 160px; }
+.ms-switch { gap: 8px; }
+.ms-switch input { width: 16px; height: 16px; }
+.ms-empty { opacity: .85; border-style: dashed; }
+
+.ms-list { display: flex; flex-direction: column; gap: 8px; }
+.ms-card { background: var(--panel); border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.ms-card.st-connected { border-left-color: var(--ok); }
+.ms-card.st-reconnecting, .ms-card.st-connecting, .ms-card.st-waiting { border-left-color: var(--warn); }
+.ms-card.st-error { border-left-color: var(--bad); }
+.ms-card.st-stopped { border-left-color: var(--line); }
+.ms-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ms-name { word-break: break-word; }
+.ms-sub { color: var(--muted); font-size: 12px; }
+.ms-detail { font-size: 12px; color: var(--muted); word-break: break-word; }
+.ms-detail.bad { color: var(--bad); }
+
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); background: var(--bg); color: var(--muted); white-space: nowrap; }
+.badge.st-connected { color: var(--ok); border-color: var(--ok); }
+.badge.st-reconnecting, .badge.st-connecting, .badge.st-waiting { color: var(--warn); border-color: var(--warn); }
+.badge.st-error { color: var(--bad); border-color: var(--bad); }
+
+.ms-form { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
+.ms-form h3 { margin: 0; }
+.ms-vertical { display: flex; flex-direction: column; gap: 8px; border-left: 2px solid var(--line); padding-left: 10px; }
+.ms-vertical[hidden], .ms-form[hidden], #ms-x-wrap[hidden], #ms-mode-wrap[hidden], #ms-delete[hidden] { display: none; }
+.ms-adv { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 10px; }
+.ms-adv > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+.ms-adv[open] > summary { margin-bottom: 8px; }
+.ms-adv > .ms-form, .ms-adv > .ms-ingest { margin-bottom: 8px; }
+.ms-adv label { margin-top: 6px; }

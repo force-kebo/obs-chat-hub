@@ -1,9 +1,10 @@
-# obs-chat-hub v0.3.5 - membangun paket rilis dan installer (Windows, PowerShell)
+# obs-chat-hub v0.6.0 - membangun paket rilis dan installer (Windows, PowerShell)
 #
 # Hasil:
-#   dist\obs-chat-hub-<versi>\                  folder paket (exe release + skin + skrip OBS + docs + config awal)
-#   dist\obs-chat-hub-<versi>-portable.zip      versi portabel (tanpa installer)
-#   dist\obs-chat-hub-setup-<versi>.exe         installer sekali klik (jika Inno Setup 6 terpasang)
+#   <hasil>\obs-chat-hub-<versi>\                  folder paket (exe release + skin + skrip OBS + docs + config awal)
+#   <hasil>\obs-chat-hub-<versi>-portable.zip      versi portabel (tanpa installer)
+#   <hasil>\obs-chat-hub-setup-<versi>.exe         installer sekali klik (jika Inno Setup 6 terpasang)
+# <hasil> = folder 03-HASIL di samping folder proyek (paket bernomor), atau dist\ di dalam proyek.
 #
 # Prasyarat: Rust (rustup) + Visual Studio Build Tools (workload C++); Inno Setup 6 untuk installer.
 # Pemakaian:  powershell -ExecutionPolicy Bypass -File installer\build-release.ps1
@@ -30,7 +31,10 @@ Write-Host "-- Membangun binary release (dioptimalkan)"
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build --release gagal" }
 
+# Paket bernomor: hasil ke folder 03-HASIL di samping proyek. Tanpa itu (mis. repo biasa): dist\ di dalam proyek.
 $dist = Join-Path $root "dist"
+$hasil = Join-Path (Split-Path -Parent $root) "03-HASIL"
+if (Test-Path $hasil) { $dist = $hasil }
 $stage = Join-Path $dist "obs-chat-hub-$ver"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -66,9 +70,6 @@ if ($SkipInstaller) { Write-Host "Selesai (installer dilewati)."; exit 0 }
 
 if (-not $Iscc) {
     $candidates = @(
-        "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
-        "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
-        "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe",
         "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
         "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
         "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
@@ -80,11 +81,11 @@ if (-not $Iscc) {
     }
 }
 if (-not $Iscc -or -not (Test-Path $Iscc)) {
-    Write-Warning "Inno Setup 7 tidak ditemukan. Pasang dari jrsoftware.org/isinfo.php lalu jalankan ulang, atau pakai -Iscc."
+    Write-Warning "Inno Setup 6 tidak ditemukan. Pasang dari jrsoftware.org/isinfo.php lalu jalankan ulang, atau pakai -Iscc."
     exit 0
 }
 
 Write-Host "-- Membuat installer dengan $Iscc"
-& $Iscc "/DStageDir=$stage" (Join-Path $root "installer\obs-chat-hub.iss")
+& $Iscc "/DStageDir=$stage" "/DOutDir=$dist" (Join-Path $root "installer\obs-chat-hub.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC gagal" }
 Write-Host "Selesai: $(Join-Path $dist "obs-chat-hub-setup-$ver.exe")"

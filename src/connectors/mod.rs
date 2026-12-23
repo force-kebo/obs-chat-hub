@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - manajer koneksi dinamis (YouTube, TikTok, Twitch) dan klien HTTP bersama. Setiap platform berjalan di `tokio::spawn`
+//! obs-chat-hub v0.6.0 - manajer koneksi dinamis (YouTube, TikTok, Twitch) dan klien HTTP bersama. Setiap platform berjalan di `tokio::spawn`
 //! dengan `CancellationToken` sehingga bisa dihentikan bersih, dan otomatis
 //! menyambung ulang (dengan jeda) saat koneksi gagal/terputus.
 

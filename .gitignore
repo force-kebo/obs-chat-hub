@@ -1,6 +1,7 @@
 # obs-chat-hub - jangan masukkan build, data pengguna, atau aset berhak cipta ke repo
 /target/
 /data/*
+# data/ milik pengguna (config, suara, tema, log, session cache, multistream.json berisi stream key) tidak pernah ikut Git
 !/data/.gitkeep
 *.jsonl
 *.part

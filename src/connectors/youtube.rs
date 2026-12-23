@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - konektor YouTube Live (crate `youtube_chat`, polling continuation chat).
+//! obs-chat-hub v0.6.0 - konektor YouTube Live (crate `youtube_chat`, polling continuation chat).
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};

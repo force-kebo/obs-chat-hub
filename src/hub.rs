@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - pusat distribusi. Semua konektor mengirim `Inbound`; hub:
+//! obs-chat-hub v0.6.0 - pusat distribusi. Semua konektor mengirim `Inbound`; hub:
 //!
 //! 1. memperbarui session cache,
 //! 2. menandai supporter,
@@ -6,6 +6,7 @@
 //! 4. menulis log chat (non-blocking),
 //! 5. memicu soundboard bila pesan adalah command dan akses lolos.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,8 +14,8 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::access::{self, Decision};
 use crate::cache::{Reason, SessionCache};
-use crate::config::ConfigStore;
-use crate::models::{AlertEvent, AlertKind, ChatMessage, Platform, ViewersSnapshot, WsEvent};
+use crate::config::{Config, ConfigStore};
+use crate::models::{AlertEvent, AlertKind, AlertSfx, ChatMessage, Platform, ViewersSnapshot, WsEvent};
 use crate::soundboard::{self, Soundboard, TriggerResult};
 use crate::viewers::ViewerStats;
 
@@ -47,6 +48,8 @@ struct HubInner {
     soundboard: Soundboard,
     viewers: ViewerStats,
     last_viewers: Mutex<Option<ViewersSnapshot>>,
+    /// Waktu suara alert terakhir per jenis (untuk cooldown).
+    alert_sound_last: Mutex<HashMap<&'static str, Instant>>,
 }
 
 #[derive(Clone)]
@@ -71,6 +74,7 @@ impl Hub {
                 soundboard,
                 viewers: ViewerStats::new(),
                 last_viewers: Mutex::new(None),
+                alert_sound_last: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -157,6 +161,8 @@ impl Hub {
                     AlertKind::Bits => cfg.alerts.kinds.bits,
                 };
                 if cfg.alerts.enabled && kind_on {
+                    let mut alert = alert;
+                    alert.sound = self.alert_sound(&cfg, alert.kind);
                     self.emit(WsEvent::Alert(alert));
                 }
             }
@@ -173,6 +179,25 @@ impl Hub {
                 self.maybe_trigger_sound(&msg, &sender);
             }
         }
+    }
+
+    /// Suara untuk alert ini, atau `None` bila di-mute, belum diatur, atau masih dalam cooldown jenisnya.
+    /// Suara hanya dilampirkan pada event; pemutarannya terjadi di overlay `alerts.html`.
+    fn alert_sound(&self, cfg: &Config, kind: AlertKind) -> Option<AlertSfx> {
+        let sounds = &cfg.alerts.sounds;
+        let s = sounds.for_kind(kind);
+        if sounds.muted || !s.enabled {
+            return None;
+        }
+        let sound = s.sound.clone()?;
+        let now = Instant::now();
+        let mut last = self.inner.alert_sound_last.lock().unwrap_or_else(|e| e.into_inner());
+        let key = kind.as_str();
+        if last.get(key).is_some_and(|t| now.duration_since(*t) < Duration::from_millis(s.cooldown_ms)) {
+            return None;
+        }
+        last.insert(key, now);
+        Some(AlertSfx { sound, volume: s.volume })
     }
 
     fn maybe_trigger_sound(&self, msg: &ChatMessage, sender: &Sender) {
@@ -201,7 +226,7 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AccessMode, Config, Policy, SoundMode};
+    use crate::config::{AccessMode, AlertSound, Config, Policy, SoundMode};
     use crate::models::SoundSource;
     use std::time::Duration;
 
@@ -413,6 +438,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn alert_test_play_uses_its_own_volume_and_validation() {
+        let mut r = rig(|_| {});
+        r.hub.soundboard().play_at(SoundSource::Url { url: URL.into() }, 0.3, "alert-test").await.unwrap();
+        let Some(WsEvent::SfxPlay(p)) = next_sfx(&mut r.rx, 200).await else { panic!("harus ada sfx_play") };
+        assert_eq!((p.command.as_str(), p.volume), ("alert-test", 0.3));
+        assert!(r.hub.soundboard().play_at(SoundSource::Url { url: "https://evil.example/x.mp3".into() }, 0.3, "alert-test").await.is_err());
+        assert!(r.hub.soundboard().play_at(SoundSource::Local { file: "tidak-ada.mp3".into() }, 0.3, "alert-test").await.is_err());
+    }
+
+    #[tokio::test]
     async fn viewers_events_follow_connection_state() {
         let mut r = rig(|_| {});
         async fn next_viewers(rx: &mut broadcast::Receiver<WsEvent>) -> Option<ViewersSnapshot> {
@@ -446,6 +481,70 @@ mod tests {
         let s = r.hub.viewers_snapshot();
         assert!(!s.enabled);
         assert_eq!(s.total, None);
+    }
+
+    async fn next_alert(rx: &mut broadcast::Receiver<WsEvent>, ms: u64) -> Option<AlertEvent> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Ok(WsEvent::Alert(a))) => return Some(a),
+                Ok(Ok(_)) => continue,
+                _ => return None,
+            }
+        }
+    }
+
+    fn alert_in(kind: AlertKind) -> Inbound {
+        Inbound::Alert { alert: AlertEvent::new(Platform::Tiktok, kind, "x", None, ""), supporter: None }
+    }
+
+    fn with_gift_sound(c: &mut Config) {
+        c.alerts.sounds.gift = AlertSound { enabled: true, sound: Some(SoundSource::Local { file: "boo.mp3".into() }), volume: 0.5, cooldown_ms: 300 };
+    }
+
+    #[tokio::test]
+    async fn alert_carries_its_sound_with_a_per_kind_cooldown() {
+        let mut r = rig(with_gift_sound);
+        r.hub.ingest(alert_in(AlertKind::Gift));
+        let a = next_alert(&mut r.rx, 200).await.expect("alert tampil");
+        assert_eq!(a.sound, Some(AlertSfx { sound: SoundSource::Local { file: "boo.mp3".into() }, volume: 0.5 }));
+
+        // Dalam cooldown: kartu alert tetap tampil, hanya suaranya dilewati.
+        r.hub.ingest(alert_in(AlertKind::Gift));
+        assert_eq!(next_alert(&mut r.rx, 200).await.expect("alert tetap tampil").sound, None);
+
+        // Jenis lain belum diatur: tanpa suara, dan tidak ikut cooldown gift.
+        r.hub.ingest(alert_in(AlertKind::Follow));
+        assert_eq!(next_alert(&mut r.rx, 200).await.unwrap().sound, None);
+
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        r.hub.ingest(alert_in(AlertKind::Gift));
+        assert!(next_alert(&mut r.rx, 200).await.unwrap().sound.is_some(), "cooldown selesai");
+    }
+
+    #[tokio::test]
+    async fn muted_or_disabled_sounds_never_ride_on_alerts() {
+        let mut r = rig(|c| {
+            with_gift_sound(c);
+            c.alerts.sounds.muted = true;
+        });
+        r.hub.ingest(alert_in(AlertKind::Gift));
+        assert_eq!(next_alert(&mut r.rx, 200).await.expect("alert tetap tampil saat di-mute").sound, None);
+
+        let mut r = rig(|c| {
+            with_gift_sound(c);
+            c.alerts.sounds.gift.enabled = false;
+        });
+        r.hub.ingest(alert_in(AlertKind::Gift));
+        assert_eq!(next_alert(&mut r.rx, 200).await.unwrap().sound, None);
+
+        // Alert dimatikan sama sekali: tidak ada event, jadi tidak ada suara.
+        let mut r = rig(|c| {
+            with_gift_sound(c);
+            c.alerts.enabled = false;
+        });
+        r.hub.ingest(alert_in(AlertKind::Gift));
+        assert!(next_alert(&mut r.rx, 200).await.is_none());
     }
 
     #[tokio::test]

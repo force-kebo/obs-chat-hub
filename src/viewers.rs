@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - penonton aktif lintas platform.
+//! obs-chat-hub v0.6.0 - penonton aktif lintas platform.
 //!
 //! Yang dihitung adalah penonton yang sedang menonton SAAT INI, bukan total kumulatif.
 //! Platform yang tidak terhubung, belum punya data, atau datanya sudah lama tidak diperbarui

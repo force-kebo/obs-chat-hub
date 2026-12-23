@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - konektor Twitch lewat IRC anonim (tanpa login/OAuth).
+//! obs-chat-hub v0.6.0 - konektor Twitch lewat IRC anonim (tanpa login/OAuth).
 //!
 //! Tersedia tanpa OAuth: chat (+ emote), badge (broadcaster/moderator/subscriber), Sub/Resub,
 //! Gift Sub, dan Bits. TIDAK tersedia: Follow (butuh EventSub + OAuth), sehingga sinyal

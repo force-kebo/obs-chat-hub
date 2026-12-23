@@ -285,13 +285,20 @@ impl Soundboard {
 
     /// Putar langsung (uji dari panel). Tetap divalidasi; tidak kena cooldown/akses.
     pub async fn play_now(&self, sound: SoundSource) -> Result<(), String> {
+        let volume = self.config.get().soundboard.volume;
+        self.play_at(sound, volume, "test").await
+    }
+
+    /// Putar langsung dengan volume dan label sendiri (mis. tombol Test suara alert). Divalidasi sama ketatnya.
+    pub async fn play_at(&self, sound: SoundSource, volume: f32, label: &str) -> Result<(), String> {
         let cfg = self.config.get();
         let sound = validate_sound(&sound, &cfg.soundboard.allowed_url_domains)?;
         if !self.playable(&sound, &cfg.soundboard.allowed_url_domains).await {
             return Err("file suara tidak ditemukan".into());
         }
+        let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { cfg.soundboard.volume };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let _ = self.events.send(WsEvent::SfxPlay(SfxPlay { id, command: "test".into(), sound, volume: cfg.soundboard.volume }));
+        let _ = self.events.send(WsEvent::SfxPlay(SfxPlay { id, command: label.into(), sound, volume }));
         Ok(())
     }
 }

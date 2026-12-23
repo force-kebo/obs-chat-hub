@@ -1,13 +1,14 @@
 /* ════════════════════════════════════════════
-   ALERTS OVERLAY  -  obs-chat-hub v0.3.0
+   ALERTS OVERLAY  -  obs-chat-hub v0.6.0
    Menampilkan event `alert` (Sub, Follow, Gift, Super Chat, Bits) satu per satu dengan antrean.
-   Halaman ini juga memutar suara soundboard (event sfx_*).
+   Halaman ini juga memutar suara soundboard (event sfx_*) dan suara alert: event alert yang membawa `sound`
+   (diatur di popup Alert) dimainkan saat kartunya tampil, jadi alert yang menumpuk berbunyi bergantian.
    Tampilan sepenuhnya dari tema: ?theme=<id>  (lihat docs/THEMES.md).
    Opsi URL:
      ?theme=sample tema yang dipakai (bawaan: sample)
      ?ms=6000      lama tiap alert tampil, milidetik (2000-30000)
      ?queue=30     antrean maksimal (1-100); alert berlebih dibuang
-     ?sfx=0        matikan pemutaran suara soundboard di halaman ini
+     ?sfx=0        matikan semua suara (soundboard dan suara alert) di halaman ini
 ════════════════════════════════════════════ */
 (function () {
   'use strict';
@@ -28,6 +29,8 @@
   var queue = [];
   var showing = false;
   var theme = {};
+  var sfx = null;
+  var sfxSeq = 0;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -65,11 +68,19 @@
     return card;
   }
 
+  /* Suara yang menyertai alert dimainkan tepat saat kartunya tampil (bukan saat event tiba). */
+  function playAlertSound(ev) {
+    if (!SFX_ON || !sfx || !ev.sound || !ev.sound.sound) return;
+    sfx.handle({ type: 'sfx_play', id: 'alert-' + (++sfxSeq), sound: ev.sound.sound, volume: ev.sound.volume });
+  }
+
   function next() {
     if (showing || !queue.length) return;
     showing = true;
-    var card = build(queue.shift());
+    var ev = queue.shift();
+    var card = build(ev);
     stage.appendChild(card);
+    playAlertSound(ev);
     setTimeout(function () {
       card.classList.add('out');
       setTimeout(function () {
@@ -82,7 +93,7 @@
 
   HubCommon.loadTheme('alerts').then(function () {
     theme = window.HubTheme || {};
-    var sfx = HubCommon.createSfx();
+    sfx = HubCommon.createSfx();
     HubCommon.connect(function (ev) {
       if (ev.type === 'alert') {
         if (queue.length < QUEUE_MAX) queue.push(ev);

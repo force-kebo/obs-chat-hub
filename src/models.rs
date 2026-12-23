@@ -1,4 +1,4 @@
-//! obs-chat-hub v0.3.5 - tipe data bersama: pesan, alert, jumlah penonton, event WebSocket, payload API.
+//! obs-chat-hub v0.6.0 - tipe data bersama: pesan, alert, jumlah penonton, event WebSocket, payload API.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,18 @@ pub enum AlertKind {
     Bits,
 }
 
+impl AlertKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AlertKind::Sub => "sub",
+            AlertKind::Follow => "follow",
+            AlertKind::Gift => "gift",
+            AlertKind::SuperChat => "super_chat",
+            AlertKind::Bits => "bits",
+        }
+    }
+}
+
 /// Event untuk overlay `alerts.html`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlertEvent {
@@ -163,6 +175,9 @@ pub struct AlertEvent {
     pub message: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<MessagePart>,
+    /// Suara yang diputar overlay saat kartu alert ini tampil (diisi hub dari `alerts.sounds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<AlertSfx>,
 }
 
 impl AlertEvent {
@@ -181,6 +196,7 @@ impl AlertEvent {
             detail: detail.map(|d| clip(d.trim(), 120)).filter(|d| !d.is_empty()),
             message: clip(message.into().trim(), MAX_MESSAGE_CHARS),
             parts: Vec::new(),
+            sound: None,
         }
     }
 
@@ -202,6 +218,13 @@ pub enum SoundSource {
 pub struct SfxPlay {
     pub id: u64,
     pub command: String,
+    pub sound: SoundSource,
+    pub volume: f32,
+}
+
+/// Suara yang menyertai satu alert: dimainkan oleh overlay `alerts.html` (browser source) saat kartunya tampil.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlertSfx {
     pub sound: SoundSource,
     pub volume: f32,
 }
@@ -245,6 +268,7 @@ pub enum WsEvent {
     SfxStop,
     SfxVolume { volume: f32 },
     Viewers(ViewersSnapshot),
+    Multistream(crate::multistream::MultistreamSnapshot),
 }
 
 // ---------- Payload HTTP ----------
@@ -342,6 +366,19 @@ mod tests {
         assert_eq!(v["platforms"][0], serde_json::json!({"platform": "youtube", "status": "live", "count": 150}));
         assert_eq!(v["platforms"][1]["status"], "idle");
         assert!(v["platforms"][1]["count"].is_null());
+    }
+
+    #[test]
+    fn alert_sound_is_optional_in_the_payload() {
+        let plain = AlertEvent::new(Platform::Twitch, AlertKind::Sub, "a", None, "");
+        let v = serde_json::to_value(WsEvent::Alert(plain.clone())).unwrap();
+        assert!(v.get("sound").is_none(), "tanpa suara: tidak ada bidang sound");
+
+        let mut with = plain;
+        with.sound = Some(AlertSfx { sound: SoundSource::Local { file: "ding.mp3".into() }, volume: 0.5 });
+        let v = serde_json::to_value(WsEvent::Alert(with)).unwrap();
+        assert_eq!(v["sound"], serde_json::json!({"sound": {"source": "local", "file": "ding.mp3"}, "volume": 0.5}));
+        assert_eq!(AlertKind::SuperChat.as_str(), "super_chat");
     }
 
     #[test]
