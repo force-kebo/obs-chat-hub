@@ -2,7 +2,7 @@
 
 Server lokal (Rust: `axum` + WebSocket) yang menggabungkan chat **YouTube**, **TikTok**, dan **Twitch** untuk OBS Studio: overlay chat, overlay alert, jumpscare soundboard, panel kontrol, dan sistem tema (skin).
 
-> Memakai paket zip bernomor (`00-` sampai `03-`)? Folder ini adalah `01-PROYEK`. Urutan kerjanya ada di `00-MULAI-DARI-SINI.md`.
+> Struktur proyek standar di repo ini (bukan paket zip bernomor). Panduan mulai cepat ada di README.md, catatan perubahan di CHANGELOG.md, dan dokumen teknis di docs/.
 
 Panduan pemakaian: [`docs/PANDUAN.md`](docs/PANDUAN.md) · Membuat skin: [`docs/THEMES.md`](docs/THEMES.md) · Riwayat versi: [`CHANGELOG.md`](CHANGELOG.md)
 
