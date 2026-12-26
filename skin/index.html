@@ -236,8 +236,11 @@
     <div id="ms-ffmpeg" class="hint"></div>
     <div class="ms-main">
       <button type="button" id="ms-toggle" class="btn primary ms-toggle" aria-pressed="false">Start Multistream</button>
-      <div class="ms-ingest-state">Ingest OBS: <span id="ms-ingest-state" class="badge st-stopped">Stopped</span> <span id="ms-ingest-detail" class="hint"></span></div>
+      <div class="ms-ingest-state" id="ms-ingest-row">Ingest OBS: <span id="ms-ingest-state" class="badge st-stopped">Stopped</span> <span id="ms-ingest-detail" class="hint"></span></div>
     </div>
+    <div class="ms-relay"><b id="ms-relay-count">Relay Targets: 0 / 3</b> <span class="hint">Pass-Through (Follow OBS Canvas, 0 extra encode, -c copy)</span></div>
+    <div id="ms-obs-list" class="hint" hidden></div>
+    <div id="ms-ingest-note" class="hint ms-note" hidden>Relay mengambil video dari ingest lokal: di OBS, tambahkan output kedua (mis. plugin multi-output) ke <b>rtmp://127.0.0.1:1935/live</b> (server dan key ada di Pengaturan di bawah). Stream utama OBS (Settings &gt; Stream) tidak terpengaruh.</div>
     <div id="ms-summary" class="hint"></div>
     <div id="ms-error" class="detail error" role="alert"></div>
     <div id="ms-list" class="ms-list"></div>
@@ -253,38 +256,20 @@
           </select>
         </label>
       </div>
-      <label>Server URL (rtmp:// atau rtmps://) <input id="ms-f-url" placeholder="rtmp://... (dari dashboard platform)" spellcheck="false" required></label>
-      <label>Stream key <input id="ms-f-key" type="password" autocomplete="new-password" spellcheck="false"></label>
-      <label id="ms-mode-wrap" hidden>Mode
-        <select id="ms-f-mode">
-          <option value="horizontal_passthrough">Horizontal Pass-Through (tanpa re-encode)</option>
-          <option value="vertical_reencode">Vertical Re-Encode (9:16)</option>
+      <label>Dikirim oleh
+        <select id="ms-f-source">
+          <option value="rust_relay">Relay aplikasi (pass-through, -c copy)</option>
+          <option value="obs_direct">OBS langsung (stream utama di OBS)</option>
         </select>
       </label>
-      <div id="ms-vertical" class="ms-vertical" hidden>
-        <div class="hint">Re-encode hanya berjalan untuk target ini. Crop 9:16 dan scale ringan; encoder hardware dipilih otomatis (cadangan libx264 veryfast).</div>
-        <div class="row two">
-          <label>Crop
-            <select id="ms-f-crop"><option value="center">Tengah</option><option value="left">Kiri</option><option value="right">Kanan</option><option value="custom">Atur sendiri</option></select>
-          </label>
-          <label>Resolusi
-            <select id="ms-f-res"><option value="1080x1920">1080 x 1920</option><option value="720x1280">720 x 1280</option><option value="540x960">540 x 960</option></select>
-          </label>
-        </div>
-        <label id="ms-x-wrap" hidden>Posisi crop horizontal: <span id="ms-f-x-label">50</span>% <input id="ms-f-x" type="range" min="0" max="100" step="1" value="50"></label>
-        <div class="row two">
-          <label>FPS <select id="ms-f-fps"><option value="30">30</option><option value="60">60</option><option value="24">24</option></select></label>
-          <label>Bitrate video (kbps) <input id="ms-f-kbps" type="number" min="500" max="20000" step="100" value="4500"></label>
-        </div>
-        <label>Encoder
-          <select id="ms-f-enc"><option value="auto">Otomatis (NVENC / AMF / QSV, cadangan x264)</option><option value="nvenc">NVENC</option><option value="amf">AMF</option><option value="qsv">QSV</option><option value="x264">libx264 (CPU)</option></select>
-        </label>
-      </div>
+      <div id="ms-source-hint" class="hint"></div>
+      <label>Server URL (rtmp:// atau rtmps://) <input id="ms-f-url" placeholder="rtmp://... (dari dashboard platform)" spellcheck="false" required></label>
+      <label>Stream key <input id="ms-f-key" type="password" autocomplete="new-password" spellcheck="false"></label>
       <label class="check"><input type="checkbox" id="ms-f-enabled" checked> Ikut Start</label>
       <div class="row"><button type="submit" class="btn primary" id="ms-save">Simpan</button><button type="button" class="btn" id="ms-cancel">Batal</button><button type="button" class="btn" id="ms-delete" hidden>Hapus target</button></div>
     </form>
     <div class="ms-ingest">
-      <div class="hint">Di OBS: Settings &gt; Stream &gt; Service: <b>Custom</b>, lalu isi dua kolom ini. OBS mengirim satu stream ke sini; aplikasi meneruskannya (tanpa re-encode) ke semua platform yang aktif.</div>
+      <div class="hint">Untuk target Relay aplikasi: kirim output kedua OBS (bukan stream utama di Settings &gt; Stream) ke dua kolom ini. Jika semua target dikirim OBS langsung, ingest ini tidak dipakai. Aplikasi menerima satu stream di sini dan meneruskannya apa adanya (pass-through, mengikuti kanvas OBS, tanpa re-encode) ke maksimal 3 platform aktif.</div>
       <div class="ms-ingest-grid">
         <label>Server <input readonly id="ms-ingest-url" aria-label="Server ingest untuk OBS"></label>
         <label>Stream Key <input readonly id="ms-ingest-key" aria-label="Stream key ingest untuk OBS"></label>

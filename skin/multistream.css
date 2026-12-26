@@ -1,4 +1,4 @@
-/* obs-chat-hub v0.6.0 - gaya popup Multistream */
+/* obs-chat-hub v0.7.0 - gaya popup Multistream / Relay */
 .hint.warn { color: var(--warn); }
 .ms-ingest { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 .ms-ingest-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; }
@@ -33,8 +33,12 @@
 
 .ms-form { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
 .ms-form h3 { margin: 0; }
-.ms-vertical { display: flex; flex-direction: column; gap: 8px; border-left: 2px solid var(--line); padding-left: 10px; }
-.ms-vertical[hidden], .ms-form[hidden], #ms-x-wrap[hidden], #ms-mode-wrap[hidden], #ms-delete[hidden] { display: none; }
+.ms-form[hidden], #ms-delete[hidden], #ms-obs-list[hidden], #ms-ingest-note[hidden], #ms-ingest-row[hidden] { display: none; }
+.ms-relay { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ms-relay b { font-size: 13px; }
+.ms-relay b.is-full { color: var(--warn); }
+.ms-note { border-left: 2px solid var(--warn); padding-left: 8px; }
+.ms-toggle:disabled, .qa-toggle:disabled { opacity: .55; cursor: not-allowed; }
 .ms-adv { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 10px; }
 .ms-adv > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .ms-adv[open] > summary { margin-bottom: 8px; }

@@ -1,8 +1,11 @@
-# obs-chat-hub v0.6.0
+# obs-chat-hub v0.7.0
 [package]
 name = "obs-chat-hub"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
+authors = ["Nutssyolo"]
+license = "MIT"
+description = "Chat, alert, soundboard, dan relay multistream (pass-through) untuk OBS"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

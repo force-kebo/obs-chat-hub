@@ -1,14 +1,20 @@
-; obs-chat-hub v0.6.0 - installer sekali klik (Inno Setup 6)
-; Build: jalankan installer\build-release.ps1 (otomatis menyusun paket lalu memanggil ISCC).
-; Manual: ISCC.exe /DStageDir="C:\jalur\dist\obs-chat-hub-0.6.0" /DOutDir="C:\jalur\dist" installer\obs-chat-hub.iss
+; obs-chat-hub - installer sekali klik (Inno Setup 6)
+; Build: jalankan installer\build-release.ps1 (otomatis menyusun paket lalu memanggil ISCC dan mengirim /DAppVersion
+; dari Cargo.toml, jadi nomor versi hanya ada di satu tempat).
+; Manual: ISCC.exe /DAppVersion="0.7.0" /DStageDir="C:\jalur\dist\obs-chat-hub-0.7.0" /DOutDir="C:\jalur\dist" installer\obs-chat-hub.iss
 ;
 ; Paket hanya berisi: exe release (hasil optimasi), skin, skrip OBS, dokumentasi, config awal.
 ; Folder data pengguna (config, suara, tema, log) TIDAK pernah ditimpa atau dihapus saat update.
 
 #define AppName "obs-chat-hub"
-#define AppVersion "0.6.0"
+#define AppPublisher "Nutssyolo"
+; Versi dikirim oleh build-release.ps1 (/DAppVersion=...). Nilai di bawah hanya cadangan untuk ISCC manual
+; tanpa /DAppVersion; samakan dengan Cargo.toml.
+#ifndef AppVersion
+  #define AppVersion "0.7.0"
+#endif
 #ifndef StageDir
-  #define StageDir "..\dist\obs-chat-hub-0.6.0"
+  #define StageDir "..\dist\obs-chat-hub-" + AppVersion
 #endif
 #ifndef OutDir
   #define OutDir "..\dist"
@@ -18,6 +24,14 @@
 AppId={{6D1C7B52-3A0E-4C57-9B1F-2E8A4F0C9D31}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppPublisher={#AppPublisher}
+AppCopyright=Copyright (c) 2026 Nutssyolo
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductVersion={#AppVersion}.0
+VersionInfoCompany={#AppPublisher}
+VersionInfoProductName={#AppName}
+VersionInfoDescription={#AppName} setup
+VersionInfoCopyright=Copyright (c) 2026 Nutssyolo
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -57,6 +71,8 @@ Source: "{#StageDir}\obs-scripts\*"; DestDir: "{app}\obs-scripts"; Flags: ignore
 Source: "{#StageDir}\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; Config awal: hanya dibuat jika belum ada, dan tidak ikut terhapus saat uninstall.
 Source: "{#StageDir}\data\config.json"; DestDir: "{app}\data"; Flags: onlyifdoesntexist uninsneveruninstall
 

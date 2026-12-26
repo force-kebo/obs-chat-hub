@@ -1,8 +1,10 @@
-//! obs-chat-hub v0.6.0 - FFmpeg: lokasi, deteksi, probe encoder, dan pembangun argumen.
+//! obs-chat-hub v0.7.0 - FFmpeg: lokasi (auto-detect), deteksi versi, dan pembangun argumen.
 //!
-//! Semua argumen dikirim sebagai daftar terpisah (tanpa shell). Tidak ada filter selain crop/scale/fps/
-//! format: tidak ada teks, logo, atau overlay apa pun pada keluaran.
+//! Semua argumen dikirim sebagai daftar terpisah (tanpa shell). Tidak ada encode dan tidak ada filter:
+//! ingest dan semua target memakai `-c copy`, jadi keluaran selalu mengikuti kanvas OBS apa adanya
+//! (tanpa teks, logo, atau overlay apa pun).
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -11,63 +13,123 @@ use serde::Serialize;
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use super::config::{Ingest, VerticalSettings};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Encoder {
-    Nvenc,
-    Amf,
-    Qsv,
-    X264,
-}
-
-impl Encoder {
-    pub fn label(self) -> &'static str {
-        match self {
-            Encoder::Nvenc => "NVENC",
-            Encoder::Amf => "AMF",
-            Encoder::Qsv => "QSV",
-            Encoder::X264 => "libx264",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct EncoderList {
-    pub nvenc: bool,
-    pub amf: bool,
-    pub qsv: bool,
-    pub x264: bool,
-}
+use super::config::Ingest;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct FfmpegInfo {
     pub available: bool,
     pub path: String,
     pub version: Option<String>,
-    /// Encoder yang DITAWARKAN build FFmpeg ini. Bisa tidaknya dipakai ditentukan saat target dimulai.
-    pub encoders: EncoderList,
 }
 
 fn exe_name() -> &'static str {
     if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }
 }
 
-/// Urutan: lokasi di pengaturan, `<app>/ffmpeg/ffmpeg(.exe)`, `<app>/ffmpeg(.exe)`, lalu PATH.
-pub fn resolve_path(configured: &str, app_root: &Path) -> PathBuf {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        return PathBuf::from(configured);
+/// Lingkungan pencarian FFmpeg. Dipisah dari proses agar urutan pencarian bisa diuji tanpa menyentuh sistem.
+#[derive(Debug, Clone, Default)]
+pub struct SearchEnv {
+    /// Isi variabel `PATH`.
+    pub path: Option<OsString>,
+    /// `%LOCALAPPDATA%` (tempat winget memasang paket pengguna).
+    pub local_app_data: Option<PathBuf>,
+    /// `%ProgramFiles%` dan `%ProgramFiles(x86)%`.
+    pub program_files: Vec<PathBuf>,
+    /// `%ProgramData%` (Chocolatey).
+    pub program_data: Option<PathBuf>,
+    /// `%USERPROFILE%` (Scoop).
+    pub user_profile: Option<PathBuf>,
+    /// Akar drive sistem, mis. `C:\`.
+    pub system_root: Option<PathBuf>,
+}
+
+impl SearchEnv {
+    pub fn from_process() -> Self {
+        let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        Self {
+            path: std::env::var_os("PATH"),
+            local_app_data: var("LOCALAPPDATA"),
+            program_files: ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(|k| var(k)).collect(),
+            program_data: var("ProgramData"),
+            user_profile: var("USERPROFILE"),
+            system_root: var("SystemDrive").map(|d| PathBuf::from(format!("{}\\", d.display().to_string().trim_end_matches(['\\', '/'])))),
+        }
     }
-    [app_root.join("ffmpeg").join(exe_name()), app_root.join(exe_name())]
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
+}
+
+fn child_dirs(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = rd
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out.reverse(); // versi/nama terbesar lebih dulu
+    out
+}
+
+/// Urutan pencarian: folder aplikasi, `PATH`, winget (tautan dan paket Gyan.FFmpeg), lalu lokasi umum
+/// (Program Files, `C:\ffmpeg`, Chocolatey, Scoop). Hanya memeriksa keberadaan file; tidak menjalankan apa pun.
+pub fn find_ffmpeg(app_root: &Path, env: &SearchEnv) -> Option<PathBuf> {
+    let exe = exe_name();
+    let mut dirs: Vec<PathBuf> = vec![app_root.join("ffmpeg"), app_root.to_path_buf()];
+    if let Some(p) = &env.path {
+        dirs.extend(std::env::split_paths(p).filter(|d| !d.as_os_str().is_empty()));
+    }
+    if let Some(local) = &env.local_app_data {
+        let winget = local.join("Microsoft").join("WinGet");
+        dirs.push(winget.join("Links"));
+        for pkg in child_dirs(&winget.join("Packages"), "Gyan.FFmpeg") {
+            dirs.push(pkg.join("bin"));
+            for build in child_dirs(&pkg, "ffmpeg-") {
+                dirs.push(build.join("bin"));
+            }
+        }
+    }
+    for pf in &env.program_files {
+        dirs.push(pf.join("ffmpeg").join("bin"));
+        dirs.push(pf.join("FFmpeg").join("bin"));
+    }
+    if let Some(root) = &env.system_root {
+        dirs.push(root.join("ffmpeg").join("bin"));
+    }
+    if let Some(pd) = &env.program_data {
+        dirs.push(pd.join("chocolatey").join("bin"));
+    }
+    if let Some(up) = &env.user_profile {
+        dirs.push(up.join("scoop").join("shims"));
+        dirs.push(up.join("scoop").join("apps").join("ffmpeg").join("current").join("bin"));
+    }
+    dirs.into_iter().map(|d| d.join(exe)).find(|p| p.is_file())
+}
+
+/// Lokasi FFmpeg yang akan dipakai, atau `None` bila tidak ketemu. Lokasi di pengaturan dipakai bila filenya
+/// ada; bila sudah tidak ada (mis. FFmpeg dipasang ulang), pencarian otomatis tetap dicoba.
+pub fn locate(configured: &str, app_root: &Path, env: &SearchEnv) -> Option<PathBuf> {
+    let configured = configured.trim();
+    if !configured.is_empty() && Path::new(configured).is_file() {
+        return Some(PathBuf::from(configured));
+    }
+    find_ffmpeg(app_root, env)
+}
+
+/// Seperti `locate`, tetapi selalu mengembalikan sesuatu untuk pesan galat: lokasi di pengaturan bila ada,
+/// selain itu nama `ffmpeg` (dicari lewat PATH oleh sistem).
+pub fn resolve_path_in(configured: &str, app_root: &Path, env: &SearchEnv) -> PathBuf {
+    if let Some(found) = locate(configured, app_root, env) {
+        return found;
+    }
+    let configured = configured.trim();
+    if configured.is_empty() { PathBuf::from("ffmpeg") } else { PathBuf::from(configured) }
 }
 
 pub fn spawn_error_text(e: &std::io::Error, path: &Path) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
-        format!("FFmpeg tidak ditemukan ({}). Pasang FFmpeg lalu isi lokasinya di pengaturan Multistream.", path.display())
+        format!(
+            "FFmpeg tidak ditemukan ({}). Jalankan installer\\ensure-ffmpeg.ps1 (winget install Gyan.FFmpeg) atau isi lokasinya di pengaturan Multistream.",
+            path.display()
+        )
     } else {
         format!("gagal menjalankan FFmpeg: {e}")
     }
@@ -92,33 +154,7 @@ pub async fn detect(path: &Path) -> FfmpegInfo {
         info.available = true;
         info.version = rest.split_whitespace().next().map(str::to_string);
     }
-    if info.available {
-        if let Some(enc) = run_capture(path, &["-hide_banner", "-encoders"], 8).await {
-            let t = String::from_utf8_lossy(&enc);
-            info.encoders = EncoderList {
-                nvenc: t.contains("h264_nvenc"),
-                amf: t.contains("h264_amf"),
-                qsv: t.contains("h264_qsv"),
-                x264: t.contains("libx264"),
-            };
-        }
-    }
     info
-}
-
-/// Encoder tercantum belum tentu bisa dipakai (butuh GPU/driver). Uji dengan encode singkat memakai
-/// argumen yang sama persis dengan yang akan dipakai.
-pub async fn probe_encoder(path: &Path, enc: Encoder, v: &VerticalSettings) -> bool {
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:r=30:d=0.5"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    args.extend(video_codec_args(enc, v.fps, v.video_kbps));
-    args.extend(["-frames:v", "5", "-f", "null", "-"].iter().map(|s| s.to_string()));
-    let mut cmd = Command::new(path);
-    cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    let Ok(mut child) = cmd.spawn() else { return false };
-    matches!(timeout(Duration::from_secs(10), child.wait()).await, Ok(Ok(status)) if status.success())
 }
 
 // ---------- Argumen ----------
@@ -145,49 +181,11 @@ fn consumer_input_args() -> Vec<String> {
 
 const FLV_OUT: [&str; 4] = ["-f", "flv", "-flvflags", "no_duration_filesize"];
 
-/// Jalur horizontal: salin video dan audio apa adanya (`-c copy`). Tidak ada encode, tidak ada filter.
-pub fn horizontal_args(url: &str) -> Vec<String> {
+/// Satu-satunya jalur keluaran: salin video dan audio apa adanya (`-c copy`), mengikuti kanvas OBS.
+/// Tidak ada encode, tidak ada filter.
+pub fn relay_args(url: &str) -> Vec<String> {
     let mut a = consumer_input_args();
     a.extend(strs(&["-c", "copy"]));
-    a.extend(strs(&FLV_OUT));
-    a.push(url.to_string());
-    a
-}
-
-/// Jalur vertical: fps -> crop 9:16 -> scale ringan -> encoder. Audio tetap disalin.
-pub fn vertical_filter(v: &VerticalSettings) -> String {
-    let (w, h, p) = (v.width, v.height, v.crop_percent());
-    format!(
-        "fps={fps},crop=w='trunc(min(iw,ih*{w}/{h})/2)*2':h='trunc(min(ih,iw*{h}/{w})/2)*2':x='(iw-ow)*{p}/100':y='(ih-oh)/2',scale={w}:{h}:flags=fast_bilinear,setsar=1,format=yuv420p",
-        fps = v.fps
-    )
-}
-
-pub fn video_codec_args(enc: Encoder, fps: u32, kbps: u32) -> Vec<String> {
-    let mut a = match enc {
-        Encoder::X264 => strs(&["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency"]),
-        Encoder::Nvenc => strs(&["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr"]),
-        Encoder::Amf => strs(&["-c:v", "h264_amf", "-usage", "lowlatency", "-quality", "speed", "-rc", "cbr"]),
-        Encoder::Qsv => strs(&["-c:v", "h264_qsv", "-preset", "veryfast"]),
-    };
-    a.extend(strs(&["-b:v"]));
-    a.push(format!("{kbps}k"));
-    a.push("-maxrate".into());
-    a.push(format!("{kbps}k"));
-    a.push("-bufsize".into());
-    a.push(format!("{}k", kbps * 2));
-    a.push("-g".into());
-    a.push((fps * 2).to_string());
-    a.extend(strs(&["-pix_fmt", "yuv420p"]));
-    a
-}
-
-pub fn vertical_args(url: &str, v: &VerticalSettings, enc: Encoder) -> Vec<String> {
-    let mut a = consumer_input_args();
-    a.push("-vf".into());
-    a.push(vertical_filter(v));
-    a.extend(video_codec_args(enc, v.fps, v.video_kbps));
-    a.extend(strs(&["-c:a", "copy"]));
     a.extend(strs(&FLV_OUT));
     a.push(url.to_string());
     a
@@ -214,7 +212,6 @@ pub fn looks_like_error(line: &str) -> bool {
 }
 
 #[cfg(test)]
-#[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
 
@@ -224,13 +221,25 @@ mod tests {
         a.join(" ")
     }
 
+    fn tmp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ocs-ff-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
     #[test]
-    fn horizontal_path_never_reencodes_or_filters() {
-        let a = horizontal_args(URL);
+    fn relay_path_never_reencodes_or_filters() {
+        let a = relay_args(URL);
         let s = joined(&a);
         assert!(s.contains("-c copy"), "{s}");
-        for banned in ["-vf", "-filter", "-c:v", "libx264", "nvenc", "amf", "qsv", "-b:v", "scale", "crop"] {
-            assert!(!s.contains(banned), "jalur horizontal tidak boleh memuat {banned}: {s}");
+        for banned in ["-vf", "-filter", "-c:v", "libx264", "nvenc", "amf", "qsv", "-b:v", "scale", "crop", "-r ", "fps="] {
+            assert!(!s.contains(banned), "jalur relay tidak boleh memuat {banned}: {s}");
         }
         assert_eq!(a.last().map(String::as_str), Some(URL));
         assert!(s.contains("-f mpegts -i pipe:0") && s.contains("-f flv"));
@@ -243,54 +252,7 @@ mod tests {
         assert!(s.contains("-listen 1") && s.contains("-timeout 15"), "{s}");
         assert!(s.contains("-i rtmp://127.0.0.1:1935/live/main"), "{s}");
         assert!(s.contains("-c copy -f mpegts") && s.ends_with("pipe:1") && !s.contains("-vf"), "{s}");
-    }
-
-    #[test]
-    fn vertical_path_has_only_light_filters_and_no_branding() {
-        let v = VerticalSettings::default();
-        let f = vertical_filter(&v);
-        assert!(f.starts_with("fps=30,crop=") && f.contains("scale=1080:1920:flags=fast_bilinear") && f.ends_with("format=yuv420p"), "{f}");
-        assert!(f.contains("x='(iw-ow)*50/100'"), "pusat = 50%: {f}");
-        for banned in ["drawtext", "overlay", "movie", "subtitles", "drawbox", "watermark", "logo", "fontfile", "text="] {
-            assert!(!f.contains(banned), "filter tidak boleh memuat {banned}: {f}");
-        }
-        let a = vertical_args(URL, &v, Encoder::X264);
-        let s = joined(&a);
-        assert!(s.contains("-c:v libx264 -preset veryfast") && s.contains("-c:a copy") && s.contains("-b:v 4500k") && s.contains("-g 60"), "{s}");
-        assert_eq!(a.last().map(String::as_str), Some(URL));
-        for banned in ["drawtext", "overlay", "movie=", "-i http", "-i file"] {
-            assert!(!s.contains(banned), "{banned}");
-        }
-    }
-
-    #[test]
-    fn crop_anchor_maps_to_x_offset_and_custom_resolution() {
-        use super::super::config::CropAnchor;
-        let mut v = VerticalSettings::default();
-        v.crop = CropAnchor::Left;
-        assert!(vertical_filter(&v).contains("(iw-ow)*0/100"));
-        v.crop = CropAnchor::Right;
-        assert!(vertical_filter(&v).contains("(iw-ow)*100/100"));
-        v.crop = CropAnchor::Custom;
-        v.x_percent = 25;
-        v.width = 720;
-        v.height = 1280;
-        v.fps = 60;
-        let f = vertical_filter(&v);
-        assert!(f.contains("(iw-ow)*25/100") && f.contains("scale=720:1280") && f.starts_with("fps=60,"), "{f}");
-        assert!(f.contains("ih*720/1280") && f.contains("iw*1280/720"), "rasio mengikuti resolusi target: {f}");
-    }
-
-    #[test]
-    fn hardware_encoders_have_distinct_args_and_x264_is_the_fallback() {
-        let n = joined(&video_codec_args(Encoder::Nvenc, 30, 4500));
-        let m = joined(&video_codec_args(Encoder::Amf, 30, 4500));
-        let q = joined(&video_codec_args(Encoder::Qsv, 30, 4500));
-        let x = joined(&video_codec_args(Encoder::X264, 30, 4500));
-        assert!(n.contains("h264_nvenc") && m.contains("h264_amf") && q.contains("h264_qsv") && x.contains("libx264 -preset veryfast"));
-        for s in [&n, &m, &q, &x] {
-            assert!(s.contains("-b:v 4500k -maxrate 4500k -bufsize 9000k -g 60") && s.contains("-pix_fmt yuv420p"), "{s}");
-        }
+        assert_eq!(Ingest::default().base_url(), "rtmp://127.0.0.1:1935/live");
     }
 
     #[test]
@@ -305,22 +267,84 @@ mod tests {
     }
 
     #[test]
-    fn path_resolution_order() {
-        assert_eq!(resolve_path("  D:\\x\\ffmpeg.exe ", Path::new("/app")), PathBuf::from("D:\\x\\ffmpeg.exe"));
-        assert_eq!(resolve_path("", Path::new("/tidak/ada")), PathBuf::from("ffmpeg"));
-        let dir = std::env::temp_dir().join(format!("ocs-ff-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("ffmpeg")).unwrap();
-        std::fs::write(dir.join("ffmpeg").join(exe_name()), b"x").unwrap();
-        assert_eq!(resolve_path("", &dir), dir.join("ffmpeg").join(exe_name()));
-        let _ = std::fs::remove_dir_all(dir);
+    fn autodetect_follows_the_documented_order() {
+        let root = tmp("order");
+        let (app, bin1, bin2, local) = (root.join("app"), root.join("pathdir1"), root.join("pathdir2"), root.join("local"));
+        std::fs::create_dir_all(&app).unwrap();
+        let path = std::env::join_paths([&bin1, &bin2]).unwrap();
+        let env = SearchEnv { path: Some(path), local_app_data: Some(local.clone()), ..Default::default() };
+        assert_eq!(find_ffmpeg(&app, &env), None, "tidak ada di mana pun");
+
+        let winget = local.join("Microsoft").join("WinGet").join("Packages").join("Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe").join("ffmpeg-7.1-full_build").join("bin").join(exe_name());
+        touch(&winget);
+        assert_eq!(find_ffmpeg(&app, &env), Some(winget.clone()), "paket winget Gyan.FFmpeg");
+        let link = local.join("Microsoft").join("WinGet").join("Links").join(exe_name());
+        touch(&link);
+        assert_eq!(find_ffmpeg(&app, &env), Some(link.clone()), "tautan winget lebih dulu dari folder paket");
+        let on_path = bin2.join(exe_name());
+        touch(&on_path);
+        assert_eq!(find_ffmpeg(&app, &env), Some(on_path.clone()), "PATH lebih dulu dari winget");
+        let first_on_path = bin1.join(exe_name());
+        touch(&first_on_path);
+        assert_eq!(find_ffmpeg(&app, &env), Some(first_on_path), "urutan PATH dihormati");
+        let in_app = app.join("ffmpeg").join(exe_name());
+        touch(&in_app);
+        assert_eq!(find_ffmpeg(&app, &env), Some(in_app), "folder aplikasi paling awal");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn autodetect_checks_common_install_locations() {
+        let root = tmp("common");
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let env = SearchEnv {
+            program_files: vec![root.join("pf"), root.join("pf86")],
+            program_data: Some(root.join("pd")),
+            user_profile: Some(root.join("user")),
+            system_root: Some(root.join("c")),
+            ..Default::default()
+        };
+        for rel in [
+            root.join("user").join("scoop").join("shims"),
+            root.join("pd").join("chocolatey").join("bin"),
+            root.join("c").join("ffmpeg").join("bin"),
+            root.join("pf86").join("ffmpeg").join("bin"),
+        ] {
+            let exe = rel.join(exe_name());
+            touch(&exe);
+            assert_eq!(find_ffmpeg(&app, &env), Some(exe.clone()), "{}", rel.display());
+            std::fs::remove_file(&exe).unwrap(); // satu lokasi per putaran: tiap lokasi terbukti sendiri
+        }
+        assert_eq!(find_ffmpeg(&app, &env), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn configured_path_wins_while_it_exists_and_autodetect_recovers_when_it_vanishes() {
+        let root = tmp("cfg");
+        let app = root.join("app");
+        let configured = root.join("custom").join(exe_name());
+        let found = app.join("ffmpeg").join(exe_name());
+        let env = SearchEnv::default();
+        touch(&found);
+        assert_eq!(resolve_path_in("", &app, &env), found, "kosong = otomatis");
+        assert_eq!(resolve_path_in(&configured.display().to_string(), &app, &env), found, "lokasi lama sudah hilang: pakai hasil otomatis");
+        touch(&configured);
+        assert_eq!(resolve_path_in(&format!("  {}  ", configured.display()), &app, &env), configured, "lokasi pengaturan menang selama ada");
+        std::fs::remove_file(&found).unwrap();
+        std::fs::remove_file(&configured).unwrap();
+        assert_eq!(resolve_path_in("", &app, &env), PathBuf::from("ffmpeg"), "tidak ketemu: nama polos untuk pesan galat");
+        assert_eq!(resolve_path_in("D:\\x\\ffmpeg.exe", &app, &env), PathBuf::from("D:\\x\\ffmpeg.exe"), "tidak ketemu: tampilkan lokasi yang diisi");
         let nf = std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert!(spawn_error_text(&nf, Path::new("ffmpeg")).contains("tidak ditemukan"));
+        let msg = spawn_error_text(&nf, Path::new("ffmpeg"));
+        assert!(msg.contains("tidak ditemukan") && msg.contains("ensure-ffmpeg.ps1"), "{msg}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
     async fn detect_reports_missing_ffmpeg_without_panicking() {
         let info = detect(Path::new("/tidak/ada/ffmpeg")).await;
         assert!(!info.available && info.version.is_none());
-        assert!(!probe_encoder(Path::new("/tidak/ada/ffmpeg"), Encoder::X264, &VerticalSettings::default()).await);
     }
 }

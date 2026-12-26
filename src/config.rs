@@ -27,7 +27,10 @@ pub struct Paths {
     pub logs: PathBuf,
     pub config: PathBuf,
     pub session_cache: PathBuf,
+    /// Kredensial relay (URL server + stream key): `data/multistream.json`.
     pub multistream: PathBuf,
+    /// Kontrak routing relay tanpa rahasia: `data/relay_targets.json`.
+    pub relay_targets: PathBuf,
 }
 
 impl Paths {
@@ -56,6 +59,7 @@ impl Paths {
             config: data.join("config.json"),
             session_cache: data.join("session_cache.json"),
             multistream: data.join("multistream.json"),
+            relay_targets: data.join("relay_targets.json"),
             data,
         }
     }

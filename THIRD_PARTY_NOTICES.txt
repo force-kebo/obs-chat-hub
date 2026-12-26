@@ -1,0 +1,51 @@
+obs-chat-hub - Third-Party Notices
+==================================
+
+obs-chat-hub itself is licensed under the MIT License
+(Copyright (c) 2026 Nutssyolo). See the LICENSE file.
+
+This file lists software that obs-chat-hub uses or can launch but that is
+NOT part of obs-chat-hub and is NOT covered by its MIT License.
+
+
+1. FFmpeg (separate software, not bundled)
+------------------------------------------
+obs-chat-hub does not include, modify, or redistribute FFmpeg. The Relay
+feature (multistream) starts an FFmpeg executable (ffmpeg.exe) that you
+install yourself, as a separate process, to forward the video stream
+"as is" (pass-through, "-c copy") to the platforms you enable.
+
+- FFmpeg is a separate project: https://ffmpeg.org/
+- FFmpeg is licensed under the LGPL v2.1 or later, or the GPL v2 or later,
+  depending on how a given build was configured. Many prebuilt Windows
+  builds (for example the one installed by "winget install Gyan.FFmpeg")
+  are GPL builds. Check the license that comes with the build you install.
+- Your use of FFmpeg is governed by its own license, not by the MIT
+  License of obs-chat-hub.
+- The optional helper installer\ensure-ffmpeg.ps1 (when present) only asks
+  winget to install FFmpeg on your computer; the package comes from its
+  publisher, not from obs-chat-hub.
+
+
+2. Rust crates (compiled into obs-chat-hub.exe)
+-----------------------------------------------
+obs-chat-hub.exe is built with open-source Rust crates (for example axum,
+tokio, serde and reqwest, and their dependencies). The exact list and
+versions are pinned in Cargo.lock. Each crate is distributed under its own
+license (typically MIT and/or Apache-2.0, plus a few others such as BSD,
+ISC or Unicode licenses). To list every crate with its license, run in the
+project folder:
+
+    cargo tree --locked
+
+and read the license field of each crate in its own repository or on
+https://crates.io/.
+
+
+3. Other products and trademarks
+--------------------------------
+OBS Studio, YouTube, TikTok and Twitch are products and trademarks of
+their respective owners. obs-chat-hub is an independent project; it is not
+affiliated with, endorsed by, or sponsored by them. It talks to them only
+through official, separate paths (OBS browser source/dock, local
+WebSocket/HTTP, and network streaming).

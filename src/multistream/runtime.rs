@@ -1,12 +1,10 @@
-//! obs-chat-hub v0.6.0 - runtime multistream.
+//! obs-chat-hub v0.7.0 - runtime relay multistream.
 //!
 //! Alur: OBS -> (RTMP lokal) -> satu proses FFmpeg "ingest" (`-c copy` ke MPEG-TS) -> dibagikan lewat
-//! `broadcast` -> satu proses FFmpeg per target:
+//! `broadcast` -> satu proses FFmpeg per target relay, juga `-c copy` (maksimal 3 target aktif).
 //!
-//! - `horizontal_passthrough`: `-c copy` (tanpa re-encode).
-//! - `vertical_reencode`: crop/scale ringan + encoder (NVENC/AMF/QSV, cadangan libx264 veryfast).
-//!   DI-HOLD di v0.6.0: tidak dijalankan kecuali `vertical_enabled = true` di `multistream.json`
-//!   (target ber-mode Vertical ditandai Error dengan alasan; tidak ada probe encoder/GPU).
+//! Tidak ada encode di mana pun: keluaran mengikuti kanvas OBS apa adanya. Tidak ada proses yang dijalankan
+//! sebelum Start; chat, alert, dan soundboard tidak pernah menyentuh modul ini.
 //!
 //! Semuanya async dan terpisah dari chat, alert, dan soundboard. Setiap proses dihentikan secara halus
 //! (stdin ditutup / perintah `q`), lalu dipaksa mati bila lewat batas waktu.
@@ -26,9 +24,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::config::{full_url, Mode, MultistreamStore, Target, VerticalSettings, HIDDEN_TARGET_MSG, VERTICAL_HELD_MSG};
-use super::config::{EncoderPref, Ingest};
-use super::ffmpeg::{self, Encoder, FfmpegInfo};
+use super::config::Ingest;
+use super::config::{full_url, MultistreamStore, Source, Target, HIDDEN_TARGET_MSG};
+use super::ffmpeg::{self, FfmpegInfo};
 use super::ts::TsAligner;
 use crate::models::WsEvent;
 
@@ -61,7 +59,6 @@ pub struct TargetSnapshot {
     pub id: String,
     pub status: TargetStatus,
     pub detail: Option<String>,
-    pub mode: Mode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,9 +104,9 @@ pub(super) struct Inner {
     state: Mutex<State>,
     ts: broadcast::Sender<Bytes>,
     source: watch::Sender<bool>,
-    probe: Mutex<HashMap<(String, Encoder), bool>>,
     last: Mutex<Option<MultistreamSnapshot>>,
     ffmpeg_cache: tokio::sync::Mutex<Option<(PathBuf, FfmpegInfo)>>,
+    search_env: ffmpeg::SearchEnv,
     ops: tokio::sync::Mutex<()>,
 }
 
@@ -124,7 +121,7 @@ impl Inner {
     }
 
     pub(super) fn ffmpeg_path(&self) -> PathBuf {
-        ffmpeg::resolve_path(&self.store.get().ffmpeg_path, &self.app_root)
+        ffmpeg::resolve_path_in(&self.store.get().ffmpeg_path, &self.app_root, &self.search_env)
     }
 
     fn snapshot(&self) -> MultistreamSnapshot {
@@ -137,7 +134,7 @@ impl Inner {
                 let (status, detail) = st.statuses.get(&t.id).cloned().unwrap_or((TargetStatus::Stopped, None));
                 let running = st.tasks.contains_key(&t.id);
                 let status = if !running && status != TargetStatus::Error { TargetStatus::Stopped } else { status };
-                TargetSnapshot { id: t.id.clone(), status, detail: if status == TargetStatus::Stopped { None } else { detail }, mode: t.mode }
+                TargetSnapshot { id: t.id.clone(), status, detail: if status == TargetStatus::Stopped { None } else { detail } }
             })
             .collect();
         MultistreamSnapshot { ingest: IngestSnapshot { state: st.ingest.0, detail: st.ingest.1.clone(), port: cfg.ingest.port }, targets }
@@ -196,32 +193,6 @@ impl Inner {
             st.ingest_task = None;
         }
         self.notify();
-    }
-
-    async fn pick_encoder(&self, path: &Path, v: &VerticalSettings) -> Encoder {
-        let candidates: &[Encoder] = match v.encoder {
-            EncoderPref::Auto => &[Encoder::Nvenc, Encoder::Amf, Encoder::Qsv],
-            EncoderPref::Nvenc => &[Encoder::Nvenc],
-            EncoderPref::Amf => &[Encoder::Amf],
-            EncoderPref::Qsv => &[Encoder::Qsv],
-            EncoderPref::X264 => &[],
-        };
-        for &enc in candidates {
-            let key = (path.display().to_string(), enc);
-            let cached = self.probe.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
-            let ok = match cached {
-                Some(b) => b,
-                None => {
-                    let b = ffmpeg::probe_encoder(path, enc, v).await;
-                    self.probe.lock().unwrap_or_else(|e| e.into_inner()).insert(key, b);
-                    b
-                }
-            };
-            if ok {
-                return enc;
-            }
-        }
-        Encoder::X264
     }
 }
 
@@ -350,23 +321,12 @@ async fn wait_live(src: &mut watch::Receiver<bool>, token: &CancellationToken) -
 }
 
 async fn run_consumer(inner: &Arc<Inner>, target: &Target, ff: &Path, src: &mut watch::Receiver<bool>, token: &CancellationToken) -> Outcome {
-    // Lapisan pengaman kedua: jalur vertical tidak boleh jalan selama di-hold (tanpa probe encoder/GPU).
-    if inner.store.get().is_held(target) {
-        return Outcome::Fatal(VERTICAL_HELD_MSG.into());
+    // Lapisan pengaman kedua: hanya target relay Rust yang boleh dijalankan, dan hanya dengan `-c copy`.
+    if target.source != Source::RustRelay {
+        return Outcome::Fatal("target ini dikirim langsung oleh OBS (obs_direct), bukan oleh relay".into());
     }
     let url = full_url(target);
-    let mut encoder_label: Option<&'static str> = None;
-    let args = match target.mode {
-        Mode::HorizontalPassthrough => ffmpeg::horizontal_args(&url),
-        Mode::VerticalReencode => {
-            let enc = inner.pick_encoder(ff, &target.vertical).await;
-            if token.is_cancelled() {
-                return Outcome::Cancelled;
-            }
-            encoder_label = Some(enc.label());
-            ffmpeg::vertical_args(&url, &target.vertical, enc)
-        }
-    };
+    let args = ffmpeg::relay_args(&url);
 
     let mut rx = inner.ts.subscribe(); // berlangganan sebelum proses dimulai
     let mut cmd = Command::new(ff);
@@ -387,7 +347,7 @@ async fn run_consumer(inner: &Arc<Inner>, target: &Target, ff: &Path, src: &mut 
             while let Ok(Some(line)) = lines.next_line().await {
                 let line = ffmpeg::redact(&line, &secrets);
                 if line.contains("Output #0") {
-                    inner.set_status(&id, TargetStatus::Connected, encoder_label.map(|l| format!("encoder: {l}")));
+                    inner.set_status(&id, TargetStatus::Connected, Some("pass-through (-c copy)".into()));
                 } else if ffmpeg::looks_like_error(&line) {
                     *last.lock().unwrap_or_else(|e| e.into_inner()) = clip(&line, 160);
                 }
@@ -494,6 +454,11 @@ async fn target_task(inner: Arc<Inner>, id: String, token: CancellationToken) {
 
 impl Manager {
     pub fn new(store: MultistreamStore, events: broadcast::Sender<WsEvent>, app_root: PathBuf) -> Self {
+        Self::with_search_env(store, events, app_root, ffmpeg::SearchEnv::from_process())
+    }
+
+    /// Seperti `new`, dengan lingkungan pencarian FFmpeg yang ditentukan (dipakai tes agar tidak bergantung mesin).
+    pub fn with_search_env(store: MultistreamStore, events: broadcast::Sender<WsEvent>, app_root: PathBuf, search_env: ffmpeg::SearchEnv) -> Self {
         let (ts, _) = broadcast::channel(TS_CHANNEL_CHUNKS);
         let (source, _) = watch::channel(false);
         let inner = Arc::new(Inner {
@@ -503,9 +468,9 @@ impl Manager {
             state: Mutex::new(State { tasks: HashMap::new(), statuses: HashMap::new(), ingest_task: None, ingest: (IngestState::Stopped, None) }),
             ts,
             source,
-            probe: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
             ffmpeg_cache: tokio::sync::Mutex::new(None),
+            search_env,
             ops: tokio::sync::Mutex::new(()),
         });
         Self { inner }
@@ -532,12 +497,28 @@ impl Manager {
                     return info.clone();
                 }
             }
-        } else {
-            self.inner.probe.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
         let info = ffmpeg::detect(&path).await;
         *cache = Some((path, info.clone()));
         info
+    }
+
+    /// Info FFmpeg untuk tampilan UI. Tanpa target relay aktif dan tanpa hasil deteksi sebelumnya, hanya memeriksa
+    /// keberadaan file (tidak menjalankan FFmpeg), jadi membuka panel di mode chat saja tidak memulai proses apa pun.
+    /// Versi baru terbaca setelah ada relay aktif, saat Start, atau lewat Deteksi ulang (`ffmpeg_info(true)`).
+    pub async fn ffmpeg_info_passive(&self) -> FfmpegInfo {
+        let cfg = self.inner.store.get();
+        if cfg.active_relay_targets() > 0 {
+            return self.ffmpeg_info(false).await;
+        }
+        let path = self.inner.ffmpeg_path();
+        if let Some((p, info)) = self.inner.ffmpeg_cache.lock().await.as_ref() {
+            if *p == path {
+                return info.clone();
+            }
+        }
+        let found = ffmpeg::locate(&cfg.ffmpeg_path, &self.inner.app_root, &self.inner.search_env).is_some();
+        FfmpegInfo { available: found, path: path.display().to_string(), version: None }
     }
 
     fn start_locked(&self, id: &str) -> Result<(), String> {
@@ -545,13 +526,7 @@ impl Manager {
         let Some(target) = cfg.targets.iter().find(|t| t.id == id) else {
             return Err("target tidak ditemukan".into());
         };
-        if !target.is_builtin() {
-            return Err(format!("{}: {HIDDEN_TARGET_MSG}", target.name));
-        }
-        if cfg.is_held(target) {
-            self.mark_vertical_held(id);
-            return Err(format!("{}: {VERTICAL_HELD_MSG}", target.name));
-        }
+        Self::check_startable(target)?;
         let mut st = self.inner.lock();
         if st.tasks.contains_key(id) {
             return Ok(());
@@ -568,10 +543,15 @@ impl Manager {
         Ok(())
     }
 
-    /// Menandai target vertical yang di-hold sebagai Error (alasan tampil di panel); tidak ada proses dijalankan.
-    fn mark_vertical_held(&self, id: &str) {
-        self.inner.lock().statuses.insert(id.to_string(), (TargetStatus::Error, Some(VERTICAL_HELD_MSG.into())));
-        self.inner.notify();
+    /// Target boleh dijalankan relay: platform bawaan dan `source = rust_relay`.
+    fn check_startable(target: &Target) -> Result<(), String> {
+        if !target.is_builtin() {
+            return Err(format!("{}: {HIDDEN_TARGET_MSG}", target.name));
+        }
+        if target.source != Source::RustRelay {
+            return Err(format!("{}: target ini dikirim langsung oleh OBS (obs_direct); relay tidak menjalankannya", target.name));
+        }
+        Ok(())
     }
 
     async fn require_ffmpeg(&self) -> Result<(), String> {
@@ -579,36 +559,39 @@ impl Manager {
         if info.available {
             Ok(())
         } else {
-            Err(format!("FFmpeg tidak ditemukan ({}). Pasang FFmpeg lalu isi lokasinya di pengaturan Multistream.", info.path))
+            Err(format!(
+                "FFmpeg tidak ditemukan ({}). Jalankan installer\\ensure-ffmpeg.ps1 (winget install Gyan.FFmpeg) atau isi lokasinya di pengaturan Multistream.",
+                info.path
+            ))
         }
     }
 
     pub async fn start_target(&self, id: &str) -> Result<(), String> {
         let _op = self.inner.ops.lock().await;
+        {
+            let cfg = self.inner.store.get();
+            let target = cfg.targets.iter().find(|t| t.id == id).ok_or_else(|| "target tidak ditemukan".to_string())?;
+            Self::check_startable(target)?;
+            cfg.check_fanout_cap()?;
+        }
         self.require_ffmpeg().await?;
         self.start_locked(id)?;
         self.inner.notify();
         Ok(())
     }
 
-    /// Menjalankan semua target yang `enabled` dan berplatform bawaan (YouTube/TikTok/Twitch). Target
-    /// platform lama yang disembunyikan dilewati begitu saja: tidak dijalankan, tidak diberi status Error,
-    /// dan tidak membuat Start All gagal. Mengembalikan jumlah yang dijalankan.
+    /// Menjalankan semua target relay yang `enabled`: platform bawaan (YouTube/TikTok/Twitch) dengan
+    /// `source = rust_relay`. Target platform lama yang disembunyikan dan target `obs_direct` dilewati begitu saja:
+    /// tidak dijalankan, tidak diberi status Error, dan tidak membuat Start All gagal. Batas keras 3 target
+    /// diperiksa lagi sebelum apa pun dijalankan. Mengembalikan jumlah yang dijalankan.
     pub async fn start_all(&self) -> Result<usize, String> {
         let _op = self.inner.ops.lock().await;
         let cfg = self.inner.store.get();
-        let enabled: Vec<&Target> = cfg.targets.iter().filter(|t| t.enabled && t.is_builtin()).collect();
-        if enabled.is_empty() {
+        let runnable: Vec<&Target> = cfg.targets.iter().filter(|t| t.is_active_relay()).collect();
+        if runnable.is_empty() {
             return Err("tidak ada target aktif; aktifkan minimal satu target".into());
         }
-        // Target Vertical di-hold di v0.6.0: ditandai Error dengan alasan; target lain tetap dijalankan.
-        let (held, runnable): (Vec<&Target>, Vec<&Target>) = enabled.into_iter().partition(|t| cfg.is_held(t));
-        for t in &held {
-            self.mark_vertical_held(&t.id);
-        }
-        if runnable.is_empty() {
-            return Err(format!("tidak ada target aktif yang bisa dijalankan: {VERTICAL_HELD_MSG}"));
-        }
+        cfg.check_fanout_cap()?;
         self.require_ffmpeg().await?;
         for t in &runnable {
             self.start_locked(&t.id)?;

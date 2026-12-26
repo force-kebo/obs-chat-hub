@@ -1,4 +1,4 @@
-# obs-chat-hub v0.6.0 - membangun paket rilis dan installer (Windows, PowerShell)
+# obs-chat-hub - membangun paket rilis dan installer (Windows, PowerShell)
 #
 # Hasil:
 #   <hasil>\obs-chat-hub-<versi>\                  folder paket (exe release + skin + skrip OBS + docs + config awal)
@@ -45,7 +45,7 @@ Copy-Item "target\release\obs-chat-hub.exe" $stage
 Copy-Item "skin" $stage -Recurse
 Copy-Item "obs-scripts" $stage -Recurse
 Copy-Item "docs" $stage -Recurse
-Copy-Item "README.md", "CHANGELOG.md" $stage
+Copy-Item "README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.txt" $stage
 
 # Config awal dibuat oleh aplikasi sendiri agar selalu sesuai skema. UTF-8 TANPA BOM.
 $config = (& "$stage\obs-chat-hub.exe" --print-default-config) -join "`n"
@@ -54,7 +54,8 @@ if ($LASTEXITCODE -ne 0 -or $config -notmatch '"schema_version"') { throw "gagal
 
 # Pemeriksaan isi paket
 foreach ($must in @("obs-chat-hub.exe", "skin\index.html", "skin\chat.html", "skin\alerts.html",
-                    "skin\themes\sample\theme.json", "obs-scripts\obs-chat-hub-launcher.lua", "data\config.json")) {
+                    "skin\themes\sample\theme.json", "obs-scripts\obs-chat-hub-launcher.lua", "data\config.json",
+                    "LICENSE", "THIRD_PARTY_NOTICES.txt")) {
     if (-not (Test-Path (Join-Path $stage $must))) { throw "paket tidak lengkap: $must" }
 }
 if (Test-Path (Join-Path $stage "target")) { throw "folder target tidak boleh ada di paket" }
@@ -86,6 +87,30 @@ if (-not $Iscc -or -not (Test-Path $Iscc)) {
 }
 
 Write-Host "-- Membuat installer dengan $Iscc"
-& $Iscc "/DStageDir=$stage" "/DOutDir=$dist" (Join-Path $root "installer\obs-chat-hub.iss")
+# Versi selalu dari Cargo.toml (/DAppVersion), supaya nama installer dan metadatanya sama dengan folder + zip.
+$setup = Join-Path $dist "obs-chat-hub-setup-$ver.exe"
+if (Test-Path $setup) { Remove-Item -Force $setup }
+& $Iscc "/DAppVersion=$ver" "/DStageDir=$stage" "/DOutDir=$dist" (Join-Path $root "installer\obs-chat-hub.iss")
 if ($LASTEXITCODE -ne 0) { throw "ISCC gagal" }
-Write-Host "Selesai: $(Join-Path $dist "obs-chat-hub-setup-$ver.exe")"
+if (-not (Test-Path $setup)) { throw "installer tidak ditemukan: $setup (nama keluaran tidak sama dengan versi $ver)" }
+
+# Verifikasi singkat: versi di exe aplikasi, dan metadata (versi + penerbit) di installer.
+$appVer = (& (Join-Path $stage "obs-chat-hub.exe") --version) -join " "
+if ($appVer -notmatch [regex]::Escape($ver)) { throw "versi exe aplikasi tidak cocok: '$appVer' (harus $ver)" }
+$vi = (Get-Item $setup).VersionInfo
+$fv = "$($vi.FileVersion)".Trim()
+$pv = "$($vi.ProductVersion)".Trim()
+$co = "$($vi.CompanyName)".Trim()
+Write-Host "   exe aplikasi : $appVer"
+Write-Host "   installer    : FileVersion='$fv' ProductVersion='$pv' CompanyName='$co' ProductName='$($vi.ProductName)'"
+# Inno menulis versi 4 bagian (0.7.0 -> 0.7.0.0). Bandingkan angkanya, bukan teks mentah.
+$want = [version]"$ver.0"
+$gotF = $null; $gotP = $null
+[void][version]::TryParse($fv, [ref]$gotF)
+[void][version]::TryParse($pv, [ref]$gotP)
+$problems = @()
+if ($gotF -ne $want) { $problems += "FileVersion='$fv' (harus $want)" }
+if ($gotP -ne $want) { $problems += "ProductVersion='$pv' (harus $want)" }
+if ($co -ne "Nutssyolo") { $problems += "CompanyName='$co' (harus Nutssyolo)" }
+if ($problems.Count -gt 0) { throw "metadata installer tidak sesuai: $($problems -join '; ')" }
+Write-Host "Selesai: $setup"

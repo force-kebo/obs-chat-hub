@@ -1,7 +1,11 @@
-/* obs-chat-hub v0.6.0 - UI Multistream (di dalam popup). Semua teks dirender dengan textContent;
+/* obs-chat-hub v0.7.0 - UI Multistream / Relay, mode hibrida (di dalam popup). Semua teks dirender dengan textContent;
    stream key tidak pernah dikirim balik oleh server (hanya petunjuk 4 karakter terakhir).
 
    Alur harian: toggle platform (YouTube, TikTok, Twitch) + satu tombol Start/Stop.
+   Mode hibrida: satu stream utama dikirim OBS sendiri (`obs_direct`, maks 1, tidak dijalankan aplikasi) dan cabang lain
+   direlay aplikasi (`rust_relay`, maks 3 aktif). Relay selalu pass-through (-c copy): keluaran mengikuti kanvas OBS
+   apa adanya, tanpa re-encode. Relay mengambil video dari ingest lokal, jadi OBS perlu output kedua ke ingest itu.
+   Batas dijaga server (MAX_TARGETS_EXCEEDED, OBS_DIRECT_LIMIT); UI hanya menampilkan dan mencegah lebih awal.
    URL dan stream key hanya ada di menu "Pengaturan" (sekunder). Target lama berplatform lain
    (Facebook/Kick/custom) ditandai `hidden` oleh server: tidak ditampilkan, tidak ikut Start, datanya tetap ada. */
 (function () {
@@ -15,6 +19,7 @@
   var PLATFORM_LABEL = { youtube: 'YouTube', tiktok: 'TikTok', twitch: 'Twitch' };
   var STATUS_LABEL = { stopped: 'Stopped', waiting: 'Waiting OBS', connecting: 'Connecting', connected: 'Connected', reconnecting: 'Reconnecting', error: 'Error' };
   var INGEST_LABEL = { stopped: 'Stopped', listening: 'Listening', live: 'Live', error: 'Error' };
+  var DEFAULT_MAX = 3;
 
   var data = null;
   var snap = { ingest: { state: 'stopped', detail: null }, targets: [] };
@@ -41,10 +46,36 @@
   function isRunning(status) { return status !== 'stopped' && status !== 'error'; }
   function anyRunning() { return (snap.targets || []).some(function (t) { return isRunning(t.status); }); }
 
-  /* v0.6.0: jalur vertical di-hold; server menolak mode Vertical kecuali settings.vertical_enabled = true. */
-  function verticalOn() { return !!(data && data.settings && data.settings.vertical_enabled); }
   function allTargets() { return (data && data.targets) || []; }
   function visibleTargets() { return allTargets().filter(function (t) { return !t.hidden; }); }
+
+  /* Kontrak relay dari server (`relay` di GET /api/multistream): batas dan jumlah target relay aktif. */
+  function relayMax() {
+    var m = data && data.relay && data.relay.max_fanout_targets;
+    return m > 0 ? m : DEFAULT_MAX;
+  }
+  function relayActive() {
+    var r = data && data.relay;
+    if (r && typeof r.active_relay_targets === 'number') return r.active_relay_targets;
+    return visibleTargets().filter(function (t) { return t.enabled; }).length;
+  }
+  function relayLabel() { return 'Relay Targets: ' + relayActive() + ' / ' + relayMax(); }
+  function obsMax() {
+    var m = data && data.relay && data.relay.max_obs_direct;
+    return m > 0 ? m : 1;
+  }
+  function obsActive() {
+    var r = data && data.relay;
+    if (r && typeof r.active_obs_direct === 'number') return r.active_obs_direct;
+    return visibleTargets().filter(function (t) { return t.enabled && t.source === 'obs_direct'; }).length;
+  }
+  /* Relay aplikasi hanya dibutuhkan bila ada target rust_relay aktif (juga memicu ingest lokal). */
+  function ingestNeeded() {
+    var r = data && data.relay;
+    if (r && typeof r.ingest_needed === 'boolean') return r.ingest_needed;
+    return relayActive() > 0;
+  }
+  function isDirect(t) { return t && t.source === 'obs_direct'; }
 
   /* ---------- Render ---------- */
   function renderFfmpeg() {
@@ -53,20 +84,11 @@
     box.className = 'hint';
     if (!f) { box.textContent = ''; return; }
     if (f.available) {
-      var text = 'FFmpeg ' + (f.version || '') + ' terdeteksi.';
-      if (verticalOn()) {
-        var enc = [];
-        if (f.encoders && f.encoders.nvenc) enc.push('NVENC');
-        if (f.encoders && f.encoders.amf) enc.push('AMF');
-        if (f.encoders && f.encoders.qsv) enc.push('QSV');
-        if (f.encoders && f.encoders.x264) enc.push('libx264');
-        text += ' Encoder di build ini: ' + (enc.join(', ') || '-') + '.';
-      }
-      box.textContent = text;
+      box.textContent = 'FFmpeg ' + (f.version || '') + ' terdeteksi' + (f.path ? ': ' + f.path : '.');
     } else {
       box.className = 'hint warn';
-      box.textContent = 'FFmpeg tidak ditemukan (' + (f.path || 'ffmpeg') + '). Pasang FFmpeg, letakkan ffmpeg.exe di folder aplikasi ' +
-        '(atau isi lokasinya di Pengaturan), lalu klik Deteksi ulang FFmpeg.';
+      box.textContent = 'FFmpeg tidak ditemukan. Jalankan installer\\ensure-ffmpeg.ps1 (winget install Gyan.FFmpeg), ' +
+        'atau isi lokasi ffmpeg.exe di Pengaturan, lalu klik Deteksi ulang FFmpeg.';
     }
   }
 
@@ -80,7 +102,11 @@
     var badge = $('ms-ingest-state');
     badge.className = 'badge st-' + (ing.state === 'live' ? 'connected' : ing.state === 'listening' ? 'waiting' : ing.state);
     badge.textContent = INGEST_LABEL[ing.state] || ing.state;
-    $('ms-ingest-detail').textContent = ing.detail || (ing.state === 'listening' ? 'menunggu OBS mengirim stream' : '');
+    $('ms-ingest-detail').textContent = ing.detail ||
+      (ing.state === 'listening' ? 'menunggu OBS mengirim stream' : ing.state === 'stopped' ? 'ingest baru menyala setelah Start Multistream' : '');
+    /* Tanpa target relay aktif, ingest tidak dipakai: sembunyikan badge supaya "Stopped" tidak dikira masalah. */
+    var row = $('ms-ingest-row');
+    if (row) row.hidden = !(ingestNeeded() || anyRunning() || ing.state !== 'stopped');
   }
 
   function renderToggle() {
@@ -88,10 +114,17 @@
     var btn = $('ms-toggle');
     btn.textContent = running ? 'Stop Multistream' : 'Start Multistream';
     btn.setAttribute('aria-pressed', running ? 'true' : 'false');
+    /* Start hanya berarti bila ada target relay aktif; stream utama obs_direct dikirim OBS sendiri. */
+    var idle = !running && relayActive() === 0;
+    var why = idle ? 'Tidak ada target relay aktif: aktifkan minimal satu target Relay aplikasi.' : '';
+    btn.disabled = idle;
+    btn.title = why;
     var qa = $('qa-toggle');
     if (qa) {
       qa.textContent = btn.textContent;
       qa.setAttribute('aria-pressed', btn.getAttribute('aria-pressed'));
+      qa.disabled = idle;
+      qa.title = why;
     }
   }
 
@@ -120,10 +153,10 @@
         return;
       }
       var st = statusOf(t.id);
-      var running = isRunning(st.status);
+      var running = !isDirect(t) && isRunning(st.status);
       if (running) active += 1;
-      if (st.status === 'connected') live += 1;
-      var cls = 'qa-plat' + (t.enabled ? ' is-on' : '') + (st.status === 'connected' ? ' is-live' : '') + (st.status === 'error' ? ' is-bad' : '');
+      if (!isDirect(t) && st.status === 'connected') live += 1;
+      var cls = 'qa-plat' + (t.enabled ? ' is-on' : '') + (st.status === 'connected' && !isDirect(t) ? ' is-live' : '') + (st.status === 'error' ? ' is-bad' : '');
       var sw = el('label', cls);
       var cb = document.createElement('input');
       cb.type = 'checkbox'; cb.checked = !!t.enabled;
@@ -131,26 +164,45 @@
       cb.addEventListener('change', function () { quickToggle(t, cb); });
       sw.appendChild(cb);
       sw.appendChild(el('strong', 'c-' + p, label));
-      if (st.status !== 'stopped') sw.appendChild(el('small', null, STATUS_LABEL[st.status] || st.status));
-      if (st.detail) sw.title = st.detail;
+      if (isDirect(t)) {
+        sw.appendChild(el('small', null, 'OBS langsung'));
+        sw.title = 'Stream utama dikirim OBS sendiri (Settings > Stream); tidak dijalankan aplikasi.';
+      } else {
+        if (st.status !== 'stopped') sw.appendChild(el('small', null, STATUS_LABEL[st.status] || st.status));
+        if (st.detail) sw.title = st.detail;
+      }
       box.appendChild(sw);
     });
     var hint = $('qa-hint');
     if (!hint) return;
     var f = data && data.ffmpeg;
-    var on = vis.filter(function (t) { return t.enabled; }).length;
-    if (f && !f.available) hint.textContent = 'FFmpeg belum terdeteksi: buka Multistream > Pengaturan.';
-    else if (active) hint.textContent = live + ' dari ' + active + ' platform tersambung.';
+    if (f && !f.available && ingestNeeded()) hint.textContent = 'FFmpeg belum terdeteksi: jalankan installer\\ensure-ffmpeg.ps1 atau buka Multistream > Pengaturan.';
+    else if (active) hint.textContent = relayLabel() + ' \u00b7 ' + live + ' dari ' + active + ' tersambung.';
     else if (!vis.length) hint.textContent = 'Atur minimal satu platform (klik tombol Atur).';
-    else hint.textContent = on + ' dari ' + vis.length + ' platform ikut Start.';
+    else hint.textContent = relayLabel() + ' \u00b7 pass-through, mengikuti kanvas OBS' + (obsActive() ? ' \u00b7 OBS langsung: ' + obsNames() : '') + '.';
+  }
+
+  function obsNames() {
+    return visibleTargets().filter(function (t) { return t.enabled && isDirect(t); }).map(function (t) { return PLATFORM_LABEL[t.platform] || t.platform; }).join(', ');
   }
 
   function renderSummary() {
     var vis = visibleTargets();
-    var on = vis.filter(function (t) { return t.enabled; }).length;
     var hidden = allTargets().length - vis.length;
+    var count = $('ms-relay-count');
+    if (count) {
+      count.textContent = relayLabel();
+      count.className = relayActive() >= relayMax() ? 'is-full' : '';
+    }
+    var obs = $('ms-obs-list');
+    if (obs) {
+      obs.hidden = !obsActive();
+      obs.textContent = obsActive() ? 'OBS langsung (stream utama, tidak dijalankan aplikasi): ' + obsNames() : '';
+    }
+    var note = $('ms-ingest-note');
+    if (note) note.hidden = !ingestNeeded();
     var parts = [];
-    parts.push(vis.length ? on + ' dari ' + vis.length + ' platform ikut Start.' : 'Atur minimal satu platform di bawah.');
+    parts.push(vis.length ? 'Centang platform yang aktif (maksimal ' + relayMax() + ' target relay aktif).' : 'Atur minimal satu platform di bawah.');
     if (hidden) parts.push(hidden + ' target lama (Facebook/Kick/lainnya) disembunyikan: datanya tetap tersimpan dan tidak ikut Start.');
     $('ms-summary').textContent = parts.join(' ');
   }
@@ -170,22 +222,25 @@
     return card;
   }
 
-  function useHorizontal(t) {
-    showError('');
-    /* stream_key tidak dikirim: server mempertahankan key lama */
-    api('PUT', '/api/multistream/targets/' + t.id, {
-      name: t.name, platform: t.platform, rtmp_url: t.rtmp_url, enabled: t.enabled,
-      mode: 'horizontal_passthrough', vertical: t.vertical,
-    }).then(load).catch(fail);
-  }
-
   function quickToggle(t, cb) {
     var want = cb.checked;
     showError('');
+    /* Cegah lebih awal: target ke-4 yang aktif ditolak server dengan MAX_TARGETS_EXCEEDED. */
+    if (want && !t.enabled && !isDirect(t) && relayActive() >= relayMax()) {
+      cb.checked = false;
+      showError('MAX_TARGETS_EXCEEDED: maksimal ' + relayMax() + ' target relay aktif (sekarang ' + relayActive() + '); matikan satu target dulu');
+      return;
+    }
+    if (want && !t.enabled && isDirect(t) && obsActive() >= obsMax()) {
+      cb.checked = false;
+      showError('OBS_DIRECT_LIMIT: maksimal ' + obsMax() + ' target OBS langsung aktif (sekarang ' + obsActive() + '); matikan satu target dulu');
+      return;
+    }
     cb.disabled = true;
     /* Bendera "ikut Start" boleh diubah kapan saja; bila multistream sedang jalan, target ini ikut
        dijalankan/dihentikan seketika supaya toggle terasa langsung. */
     api('PUT', '/api/multistream/targets/' + t.id + '/enabled', { enabled: want }).then(function () {
+      if (isDirect(t)) return; /* obs_direct: dikirim OBS sendiri, aplikasi tidak menjalankan atau menghentikan apa pun */
       var running = isRunning(statusOf(t.id).status);
       if (want && anyRunning() && !running) return api('POST', '/api/multistream/targets/' + t.id + '/start');
       if (!want && running) return api('POST', '/api/multistream/targets/' + t.id + '/stop');
@@ -194,8 +249,7 @@
 
   function targetCard(t) {
     var st = statusOf(t.id);
-    var running = isRunning(st.status);
-    var held = t.mode === 'vertical_reencode' && !verticalOn();
+    var running = !isDirect(t) && isRunning(st.status);
     var label = PLATFORM_LABEL[t.platform] || t.platform;
     var card = el('div', 'ms-card st-' + st.status);
 
@@ -208,20 +262,16 @@
     sw.appendChild(cb);
     sw.appendChild(el('strong', 'ms-name c-' + t.platform, label));
     head.appendChild(sw);
-    head.appendChild(el('span', 'badge st-' + st.status, STATUS_LABEL[st.status] || st.status));
+    if (isDirect(t)) head.appendChild(el('span', 'badge', t.enabled ? 'OBS langsung' : 'Nonaktif'));
+    else head.appendChild(el('span', 'badge st-' + st.status, STATUS_LABEL[st.status] || st.status));
     card.appendChild(head);
 
-    var sub = (t.name && t.name !== label ? t.name + ' \u00b7 ' : '') + 'key ' + (t.key_hint || '****') + (t.enabled ? '' : ' \u00b7 tidak ikut Start');
+    var sub = (t.name && t.name !== label ? t.name + ' \u00b7 ' : '') + (isDirect(t) ? 'OBS langsung' : 'Relay aplikasi') +
+      (isDirect(t) && !t.has_key ? '' : ' \u00b7 key ' + (t.key_hint || '****')) + (t.enabled ? '' : ' \u00b7 nonaktif');
     card.appendChild(el('div', 'ms-sub', sub));
-    if (held) card.appendChild(el('div', 'ms-detail bad', 'Mode Vertical di-hold di v0.6.0. Pindahkan ke Horizontal agar bisa ikut Start.'));
-    else if (st.detail) card.appendChild(el('div', 'ms-detail' + (st.status === 'error' || st.status === 'reconnecting' ? ' bad' : ''), st.detail));
+    if (!isDirect(t) && st.detail) card.appendChild(el('div', 'ms-detail' + (st.status === 'error' || st.status === 'reconnecting' ? ' bad' : ''), st.detail));
 
     var row = el('div', 'row');
-    if (held) {
-      var fix = el('button', 'btn small primary', 'Pakai Horizontal'); fix.type = 'button';
-      fix.addEventListener('click', function () { useHorizontal(t); });
-      row.appendChild(fix);
-    }
     var edit = el('button', 'btn small', 'Ubah URL / key'); edit.type = 'button'; edit.disabled = running;
     if (running) edit.title = 'Hentikan multistream dulu sebelum mengubah URL atau key';
     edit.addEventListener('click', function () { openForm(t, t.platform); });
@@ -285,21 +335,6 @@
   }
 
   /* ---------- Formulir target (menu sekunder) ---------- */
-  function syncVerticalOption() {
-    var on = verticalOn();
-    $('ms-mode-wrap').hidden = !on;
-    Array.prototype.forEach.call($('ms-f-mode').options, function (o) {
-      if (o.value === 'vertical_reencode') { o.disabled = !on; o.hidden = !on; }
-    });
-    if (!on) $('ms-f-mode').value = 'horizontal_passthrough';
-  }
-
-  function syncVerticalVisibility() {
-    $('ms-vertical').hidden = $('ms-f-mode').value !== 'vertical_reencode';
-    $('ms-x-wrap').hidden = $('ms-f-crop').value !== 'custom';
-    $('ms-f-x-label').textContent = $('ms-f-x').value;
-  }
-
   function resetDelete() {
     deleteArmed = false;
     clearTimeout(deleteTimer);
@@ -320,26 +355,24 @@
     $('ms-f-url').value = t ? t.rtmp_url : '';
     $('ms-f-key').value = '';
     $('ms-f-key').placeholder = t ? (t.key_hint || '****') + ' (kosongkan = tidak diubah)' : 'dari dashboard platform';
-    $('ms-f-key').required = !t;
-    $('ms-f-mode').value = t ? t.mode : 'horizontal_passthrough';
-    syncVerticalOption(); /* vertical di-hold: formulir selalu memakai Horizontal */
-    var v = (t && t.vertical) || { crop: 'center', x_percent: 50, width: 1080, height: 1920, fps: 30, video_kbps: 4500, encoder: 'auto' };
-    $('ms-f-crop').value = v.crop;
-    $('ms-f-x').value = v.x_percent;
-    var res = v.width + 'x' + v.height;
-    if (!Array.prototype.some.call($('ms-f-res').options, function (o) { return o.value === res; })) {
-      var o = el('option', null, v.width + ' x ' + v.height); o.value = res; $('ms-f-res').appendChild(o);
-    }
-    $('ms-f-res').value = res;
-    $('ms-f-fps').value = String(v.fps);
-    $('ms-f-kbps').value = v.video_kbps;
-    $('ms-f-enc').value = v.encoder;
     $('ms-f-enabled').checked = t ? t.enabled : true;
+    $('ms-f-source').value = t && t.source ? t.source : 'rust_relay';
+    syncSource();
     $('ms-delete').hidden = !t;
-    syncVerticalVisibility();
     $('ms-form').hidden = false;
     $('ms-form').scrollIntoView({ block: 'nearest' });
     $('ms-f-url').focus();
+  }
+
+  /* obs_direct: URL/key opsional (OBS yang mengirim langsung, aplikasi tidak memakainya). rust_relay: wajib. */
+  function syncSource() {
+    var direct = $('ms-f-source').value === 'obs_direct';
+    $('ms-f-url').required = !direct;
+    $('ms-f-key').required = !direct && !editingId;
+    $('ms-f-url').placeholder = direct ? 'kosongkan: OBS yang mengirim langsung' : 'rtmp://... (dari dashboard platform)';
+    $('ms-source-hint').textContent = direct
+      ? 'Stream utama dikirim OBS sendiri (Settings > Stream). Aplikasi tidak menjalankan target ini; maksimal 1 aktif.'
+      : 'Aplikasi meneruskan stream dari ingest lokal (pass-through, -c copy). Butuh output kedua OBS ke ingest; maksimal 3 aktif.';
   }
 
   function closeForm() {
@@ -349,10 +382,8 @@
     resetDelete();
   }
 
-  $('ms-f-mode').addEventListener('change', syncVerticalVisibility);
-  $('ms-f-crop').addEventListener('change', syncVerticalVisibility);
-  $('ms-f-x').addEventListener('input', syncVerticalVisibility);
   $('ms-cancel').addEventListener('click', closeForm);
+  $('ms-f-source').addEventListener('change', syncSource);
 
   $('ms-delete').addEventListener('click', function () {
     if (!editingId) return;
@@ -370,25 +401,16 @@
   $('ms-form').addEventListener('submit', function (ev) {
     ev.preventDefault();
     showError('');
-    var size = $('ms-f-res').value.split('x');
+    /* Hanya data target. Tidak ada mode atau pengaturan video: relay selalu pass-through (-c copy). */
     var payload = {
       name: $('ms-f-name').value,
       platform: $('ms-f-platform').value,
       rtmp_url: $('ms-f-url').value,
       enabled: $('ms-f-enabled').checked,
-      mode: $('ms-f-mode').value,
-      vertical: {
-        crop: $('ms-f-crop').value,
-        x_percent: parseInt($('ms-f-x').value, 10) || 0,
-        width: parseInt(size[0], 10),
-        height: parseInt(size[1], 10),
-        fps: parseInt($('ms-f-fps').value, 10),
-        video_kbps: parseInt($('ms-f-kbps').value, 10),
-        encoder: $('ms-f-enc').value,
-      },
+      source: $('ms-f-source').value,
     };
     var key = $('ms-f-key').value.trim();
-    if (key || !editingId) payload.stream_key = key;
+    if (key || !editingId) payload.stream_key = key; /* edit tanpa key = key lama dipertahankan oleh server */
     var request = editingId ? api('PUT', '/api/multistream/targets/' + editingId, payload) : api('POST', '/api/multistream/targets', payload);
     request.then(function () { closeForm(); return load(); }).catch(fail);
   });
@@ -396,6 +418,11 @@
   /* ---------- Kontrol global dan pengaturan ---------- */
   function toggleAll() {
     showError('');
+    /* Tombol nonaktif tanpa relay aktif; jaga juga di sini (mis. klik sintetis) supaya tidak memanggil server. */
+    if (!anyRunning() && relayActive() === 0) {
+      showError('Tidak ada target relay aktif: aktifkan minimal satu target Relay aplikasi (stream utama OBS langsung dikirim OBS sendiri).');
+      return;
+    }
     var req = anyRunning() ? api('POST', '/api/multistream/stop-all') : api('POST', '/api/multistream/start-all');
     req.then(refresh).catch(function (e) { fail(e); refresh(); });
   }

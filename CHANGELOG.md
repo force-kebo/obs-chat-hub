@@ -1,5 +1,18 @@
 # Riwayat versi
 
+## v0.7.0 (dalam pengembangan)
+- **Mode hibrida: OBS langsung + Relay aplikasi.** Setiap target punya sumber pengiriman (`source`):
+  - `obs_direct`: stream utama dikirim OBS sendiri (Settings > Stream). Aplikasi tidak menjalankan apa pun untuk target ini. Maksimal 1 aktif (`OBS_DIRECT_LIMIT`). URL dan stream key boleh kosong.
+  - `rust_relay`: aplikasi meneruskan stream dari ingest lokal ke platform, pass-through (`-c copy`, mengikuti kanvas OBS, 0 re-encode). Batas keras maksimal 3 target aktif (`MAX_TARGETS_EXCEEDED`).
+  - Tidak boleh ada platform ganda di antara target aktif (`DUPLICATE_PLATFORM`, berlaku lintas `obs_direct` dan `rust_relay`). Karena hanya ada tiga platform bawaan (YouTube, TikTok, Twitch), total target aktif `obs_direct` + `rust_relay` maksimal 3.
+  - **Syarat jujur:** relay selalu mengambil video dari ingest lokal. Untuk target `rust_relay`, OBS perlu **output kedua** (mis. plugin multi-output) ke `rtmp://127.0.0.1:1935/live`; stream utama OBS tidak terpengaruh. Tanpa target `rust_relay` aktif, ingest tidak dipakai.
+- Routing disimpan di `data/relay_targets.json` (skema 0.7.0, tanpa rahasia); URL dan stream key tetap di `multistream.json` (skema 0.5.0). Konfigurasi lama dimigrasikan otomatis: salinan platform ganda yang muncul belakangan dinonaktifkan (datanya tetap tersimpan).
+- Chat tidak pernah memicu ingest atau encoder (`ChatHubState` terpisah dari `RelayEngineState`). Tidak ada re-encode vertical; opsi vertical dan encoder dihapus dari UI.
+- Membuka panel tidak lagi menjalankan `ffmpeg -version` bila tidak ada target relay aktif (hanya cek berkas); "Deteksi ulang" tetap memeriksa penuh.
+- `GET /api/multistream` melaporkan `relay.active_obs_direct`, `relay.max_obs_direct` dan `relay.ingest_needed`.
+- UI: pilihan "Dikirim oleh", `Relay Targets: X / 3`, daftar OBS langsung, catatan output kedua OBS, tombol Start nonaktif bila tidak ada relay aktif, badge ingest disembunyikan bila tidak dipakai.
+- Batas anti-cheat tidak berubah: tanpa hooking, injeksi, akses memori, simulated input, atau overlay ke proses game; hanya OBS, browser source, WebSocket/HTTP lokal dan relay jaringan.
+
 ## v0.6.0 (dalam pengembangan)
 - **Horizontal first.** Jalur vertical/re-encode (9:16) di-hold untuk menjaga stabilitas dan performa GPU:
   - Bawaan nonaktif lewat `vertical_enabled = false` di `data/multistream.json` (bidang baru; berkas lama tanpa bidang ini otomatis di-hold, skema tetap 0.5.0).

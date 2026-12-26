@@ -1,8 +1,12 @@
-//! obs-chat-hub v0.6.0 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch,
+//! obs-chat-hub v0.7.0 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch,
 //! alert, dan jumpscare soundboard di OBS. Satu jalur WebSocket (`/ws`) untuk semua overlay.
 //!
 //! Halaman web ada di `skin/` (index.html = panel kontrol, chat.html, alerts.html, themes/);
-//! data pengguna ada di `data/` (config.json, sounds/, themes/, session_cache.json, logs/).
+//! data pengguna ada di `data/` (config.json, sounds/, themes/, session_cache.json, logs/, relay_targets.json,
+//! multistream.json).
+//!
+//! Dua bagian yang sengaja terpisah: `ChatHubState` (chat, alert, soundboard, penonton) dan `RelayEngineState`
+//! (ingest + relay FFmpeg). Chat saja tidak pernah menyalakan ingest atau encoder video.
 
 mod access;
 mod cache;
@@ -21,7 +25,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRef, Path, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -44,13 +48,37 @@ const ADDR: &str = "127.0.0.1:3939";
 const ALLOWED_HOSTS: [&str; 2] = ["127.0.0.1:3939", "localhost:3939"];
 const ALLOWED_ORIGINS: [&str; 2] = ["http://127.0.0.1:3939", "http://localhost:3939"];
 
+/// Chat, alert, soundboard, dan penonton. Tidak memegang apa pun dari relay video.
 #[derive(Clone)]
-struct AppState {
+struct ChatHubState {
     hub: Hub,
     manager: Arc<ConnectorManager>,
+}
+
+/// Ingest RTMP lokal + relay FFmpeg (`-c copy`, maks 3 target). Tidak ada proses yang berjalan sebelum Start.
+#[derive(Clone)]
+struct RelayEngineState {
+    multistream: MultistreamManager,
+}
+
+#[derive(Clone)]
+struct AppState {
+    chat: ChatHubState,
+    relay: RelayEngineState,
     paths: Arc<Paths>,
     shutdown: Arc<Notify>,
-    multistream: MultistreamManager,
+}
+
+impl FromRef<AppState> for ChatHubState {
+    fn from_ref(s: &AppState) -> Self {
+        s.chat.clone()
+    }
+}
+
+impl FromRef<AppState> for RelayEngineState {
+    fn from_ref(s: &AppState) -> Self {
+        s.relay.clone()
+    }
 }
 
 fn fatal(msg: &str) -> ! {
@@ -88,9 +116,11 @@ async fn main() {
     let logger = logger::start_chat_logger(log_rx, paths.logs.clone());
     let (events_tx, _) = broadcast::channel::<WsEvent>(1024);
     let soundboard = Soundboard::new(config.clone(), events_tx.clone(), paths.sounds.clone());
-    // Multistream (FFmpeg): modul terpisah; konfigurasi dan stream key hanya ada di data/multistream.json.
-    let ms_store = MultistreamStore::load_or_create(paths.multistream.clone()).unwrap_or_else(|e| fatal(&e));
+    // Relay (FFmpeg): modul terpisah. Routing di data/relay_targets.json, URL server + stream key di data/multistream.json.
+    let ms_store = MultistreamStore::load_or_create(paths.relay_targets.clone(), paths.multistream.clone()).unwrap_or_else(|e| fatal(&e));
     let app_root = paths.data.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from("."));
+    // Deteksi lokasi FFmpeg hanya memeriksa file (tidak menjalankan apa pun), jadi mode chat saja tetap tanpa proses video.
+    let ffmpeg_found = multistream::ffmpeg::locate(&ms_store.get().ffmpeg_path, &app_root, &multistream::ffmpeg::SearchEnv::from_process());
     let multistream = MultistreamManager::new(ms_store, events_tx.clone(), app_root);
     let hub = Hub::new(events_tx, log_tx, config, cache.clone(), soundboard);
     let manager = Arc::new(ConnectorManager::new(hub.clone()));
@@ -126,7 +156,12 @@ async fn main() {
         }
     });
 
-    let state = AppState { hub: hub.clone(), manager: manager.clone(), paths: Arc::new(paths.clone()), shutdown: shutdown.clone(), multistream: multistream.clone() };
+    let state = AppState {
+        chat: ChatHubState { hub: hub.clone(), manager: manager.clone() },
+        relay: RelayEngineState { multistream: multistream.clone() },
+        paths: Arc::new(paths.clone()),
+        shutdown: shutdown.clone(),
+    };
     let app = router(state);
 
     let listener = match tokio::net::TcpListener::bind(ADDR).await {
@@ -140,6 +175,10 @@ async fn main() {
     println!("  Tema Anda                  : {}", paths.themes.display());
     println!("  WebSocket                  : ws://{ADDR}/ws");
     println!("  Folder data                : {}", paths.data.display());
+    match &ffmpeg_found {
+        Some(p) => println!("  FFmpeg (relay)             : {}", p.display()),
+        None => println!("  FFmpeg (relay)             : belum ditemukan - jalankan installer\\ensure-ffmpeg.ps1 atau isi lokasinya di Multistream (chat tetap jalan tanpa FFmpeg)"),
+    }
     if !paths.skin.join("index.html").exists() {
         eprintln!("PERINGATAN: folder skin tidak ditemukan di {} - halaman web tidak akan tampil.", paths.skin.display());
     }
@@ -229,29 +268,29 @@ fn bad_request(msg: impl Into<String>) -> Response {
 
 // ---------- Koneksi platform ----------
 
-async fn connect_handler(State(st): State<AppState>, Json(req): Json<ConnectRequest>) -> Response {
+async fn connect_handler(State(st): State<ChatHubState>, Json(req): Json<ConnectRequest>) -> Response {
     match st.manager.connect(req.platform, &req.input).await {
         Ok(target) => Json(ApiResponse::ok(Some(target))).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn disconnect_handler(State(st): State<AppState>, Json(req): Json<DisconnectRequest>) -> Response {
+async fn disconnect_handler(State(st): State<ChatHubState>, Json(req): Json<DisconnectRequest>) -> Response {
     st.manager.disconnect(req.platform).await;
     Json(ApiResponse::ok(None)).into_response()
 }
 
-async fn status_handler(State(st): State<AppState>) -> Json<StatusResponse> {
+async fn status_handler(State(st): State<ChatHubState>) -> Json<StatusResponse> {
     Json(StatusResponse { connections: st.manager.status().await })
 }
 
 // ---------- Konfigurasi ----------
 
-async fn config_get(State(st): State<AppState>) -> Json<Config> {
+async fn config_get(State(st): State<ChatHubState>) -> Json<Config> {
     Json(st.hub.config().get())
 }
 
-async fn config_put(State(st): State<AppState>, Json(raw): Json<serde_json::Value>) -> Response {
+async fn config_put(State(st): State<ChatHubState>, Json(raw): Json<serde_json::Value>) -> Response {
     let new: Config = match serde_json::from_value(raw) {
         Ok(c) => c,
         Err(e) => return bad_request(format!("config tidak valid: {e}")),
@@ -291,7 +330,7 @@ async fn sounds_delete(State(st): State<AppState>, Path(name): Path<String>) -> 
     }
 }
 
-async fn sfx_stop(State(st): State<AppState>) -> Json<ApiResponse> {
+async fn sfx_stop(State(st): State<ChatHubState>) -> Json<ApiResponse> {
     st.hub.soundboard().stop();
     Json(ApiResponse::ok(None))
 }
@@ -301,7 +340,7 @@ struct TestRequest {
     sound: SoundSource,
 }
 
-async fn sfx_test(State(st): State<AppState>, Json(req): Json<TestRequest>) -> Response {
+async fn sfx_test(State(st): State<ChatHubState>, Json(req): Json<TestRequest>) -> Response {
     match st.hub.soundboard().play_now(req.sound).await {
         Ok(()) => Json(ApiResponse::ok(None)).into_response(),
         Err(e) => bad_request(e),
@@ -315,7 +354,7 @@ struct AlertTestRequest {
     kind: AlertKind,
 }
 
-async fn alert_sound_test(State(st): State<AppState>, Json(req): Json<AlertTestRequest>) -> Response {
+async fn alert_sound_test(State(st): State<ChatHubState>, Json(req): Json<AlertTestRequest>) -> Response {
     let cfg = st.hub.config().get();
     let sounds = &cfg.alerts.sounds;
     let s = sounds.for_kind(req.kind);
@@ -331,76 +370,76 @@ async fn alert_sound_test(State(st): State<AppState>, Json(req): Json<AlertTestR
 
 // ---------- Multistream ----------
 
-async fn ms_view(State(st): State<AppState>) -> Json<multistream::MultistreamView> {
+async fn ms_view(State(st): State<RelayEngineState>) -> Json<multistream::MultistreamView> {
     Json(st.multistream.view().await)
 }
 
-async fn ms_add(State(st): State<AppState>, Json(input): Json<TargetInput>) -> Response {
+async fn ms_add(State(st): State<RelayEngineState>, Json(input): Json<TargetInput>) -> Response {
     match st.multistream.add_target(input).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn ms_update(State(st): State<AppState>, Path(id): Path<String>, Json(input): Json<TargetInput>) -> Response {
+async fn ms_update(State(st): State<RelayEngineState>, Path(id): Path<String>, Json(input): Json<TargetInput>) -> Response {
     match st.multistream.update_target(&id, input).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn ms_enabled(State(st): State<AppState>, Path(id): Path<String>, Json(input): Json<EnabledInput>) -> Response {
+async fn ms_enabled(State(st): State<RelayEngineState>, Path(id): Path<String>, Json(input): Json<EnabledInput>) -> Response {
     match st.multistream.set_enabled(&id, input.enabled).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn ms_delete(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+async fn ms_delete(State(st): State<RelayEngineState>, Path(id): Path<String>) -> Response {
     match st.multistream.delete_target(&id).await {
         Ok(()) => Json(ApiResponse::ok(None)).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn ms_start(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+async fn ms_start(State(st): State<RelayEngineState>, Path(id): Path<String>) -> Response {
     match st.multistream.start_target(&id).await {
         Ok(()) => Json(ApiResponse::ok(None)).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn ms_stop(State(st): State<AppState>, Path(id): Path<String>) -> Json<ApiResponse> {
+async fn ms_stop(State(st): State<RelayEngineState>, Path(id): Path<String>) -> Json<ApiResponse> {
     st.multistream.stop_target(&id).await;
     Json(ApiResponse::ok(None))
 }
 
-async fn ms_start_all(State(st): State<AppState>) -> Response {
+async fn ms_start_all(State(st): State<RelayEngineState>) -> Response {
     match st.multistream.start_all().await {
         Ok(n) => Json(serde_json::json!({ "ok": true, "started": n })).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn ms_stop_all(State(st): State<AppState>) -> Json<ApiResponse> {
+async fn ms_stop_all(State(st): State<RelayEngineState>) -> Json<ApiResponse> {
     st.multistream.stop_all().await;
     Json(ApiResponse::ok(None))
 }
 
-async fn ms_settings(State(st): State<AppState>, Json(input): Json<SettingsInput>) -> Response {
+async fn ms_settings(State(st): State<RelayEngineState>, Json(input): Json<SettingsInput>) -> Response {
     match st.multistream.update_settings(input).await {
         Ok(()) => Json(st.multistream.view().await).into_response(),
         Err(e) => bad_request(e),
     }
 }
 
-async fn ms_ffmpeg(State(st): State<AppState>) -> Json<multistream::ffmpeg::FfmpegInfo> {
+async fn ms_ffmpeg(State(st): State<RelayEngineState>) -> Json<multistream::ffmpeg::FfmpegInfo> {
     Json(st.multistream.ffmpeg_info(true).await)
 }
 
 // ---------- Penonton aktif ----------
 
-async fn viewers_get(State(st): State<AppState>) -> Json<models::ViewersSnapshot> {
+async fn viewers_get(State(st): State<ChatHubState>) -> Json<models::ViewersSnapshot> {
     Json(st.hub.viewers_snapshot())
 }
 
@@ -419,11 +458,11 @@ async fn shutdown_handler(State(st): State<AppState>) -> Json<ApiResponse> {
 
 // ---------- Session cache ----------
 
-async fn session_get(State(st): State<AppState>) -> Json<cache::SessionSummary> {
+async fn session_get(State(st): State<ChatHubState>) -> Json<cache::SessionSummary> {
     Json(st.hub.cache().summary())
 }
 
-async fn session_reset(State(st): State<AppState>) -> Json<ApiResponse> {
+async fn session_reset(State(st): State<ChatHubState>) -> Json<ApiResponse> {
     st.hub.cache().reset();
     Json(ApiResponse::ok(None))
 }
@@ -431,8 +470,8 @@ async fn session_reset(State(st): State<AppState>) -> Json<ApiResponse> {
 // ---------- WebSocket ----------
 
 async fn ws_handler(State(st): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    let rx = st.hub.subscribe();
-    let initial = vec![WsEvent::Viewers(st.hub.viewers_snapshot()), WsEvent::Multistream(st.multistream.snapshot())];
+    let rx = st.chat.hub.subscribe();
+    let initial = vec![WsEvent::Viewers(st.chat.hub.viewers_snapshot()), WsEvent::Multistream(st.relay.multistream.snapshot())];
     ws.on_upgrade(move |socket| ws_session(socket, rx, initial))
 }
 
@@ -461,6 +500,69 @@ async fn ws_session(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>,
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Pemisahan `ChatHubState` / `RelayEngineState`: modul chat tidak boleh menyentuh relay/FFmpeg, dan relay
+    //! tidak boleh menyentuh modul chat. Diperiksa dari kode sumbernya agar pelanggaran langsung ketahuan di CI.
+
+    const CHAT: [(&str, &str); 11] = [
+        ("hub.rs", include_str!("hub.rs")),
+        ("cache.rs", include_str!("cache.rs")),
+        ("access.rs", include_str!("access.rs")),
+        ("viewers.rs", include_str!("viewers.rs")),
+        ("logger.rs", include_str!("logger.rs")),
+        ("soundboard.rs", include_str!("soundboard.rs")),
+        ("themes.rs", include_str!("themes.rs")),
+        ("connectors/mod.rs", include_str!("connectors/mod.rs")),
+        ("connectors/tiktok.rs", include_str!("connectors/tiktok.rs")),
+        ("connectors/twitch.rs", include_str!("connectors/twitch.rs")),
+        ("connectors/youtube.rs", include_str!("connectors/youtube.rs")),
+    ];
+
+    const RELAY: [(&str, &str); 5] = [
+        ("multistream.rs", include_str!("multistream.rs")),
+        ("multistream/config.rs", include_str!("multistream/config.rs")),
+        ("multistream/ffmpeg.rs", include_str!("multistream/ffmpeg.rs")),
+        ("multistream/runtime.rs", include_str!("multistream/runtime.rs")),
+        ("multistream/ts.rs", include_str!("multistream/ts.rs")),
+    ];
+
+    fn code_only(src: &str) -> String {
+        // Abaikan blok tes agar kata kunci di dalam tes (mis. nama modul) tidak dihitung.
+        src.split("#[cfg(test)]").next().unwrap_or("").to_string()
+    }
+
+    #[test]
+    fn chat_modules_never_reference_the_relay_engine() {
+        for (name, src) in CHAT {
+            let code = code_only(src);
+            for banned in ["multistream", "RelayEngineState", "ffmpeg", "FFmpeg", "Command::new", "tokio::process", "process::Command"] {
+                assert!(!code.contains(banned), "{name} (chat) tidak boleh memuat \"{banned}\": chat saja tidak boleh memicu ingest/encoder video");
+            }
+        }
+    }
+
+    #[test]
+    fn relay_engine_never_references_chat_modules() {
+        for (name, src) in RELAY {
+            let code = code_only(src);
+            for banned in ["crate::hub", "crate::connectors", "crate::soundboard", "crate::cache", "crate::viewers", "ChatHubState", "ConnectorManager"] {
+                assert!(!code.contains(banned), "{name} (relay) tidak boleh memuat \"{banned}\"");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_relay_modules_spawn_processes() {
+        // Satu-satunya proses luar yang dijalankan aplikasi adalah FFmpeg, dari dua berkas relay ini.
+        for (name, src) in CHAT.iter().chain(RELAY.iter()) {
+            let spawns = code_only(src).contains("Command::new");
+            let allowed = matches!(*name, "multistream/runtime.rs" | "multistream/ffmpeg.rs");
+            assert_eq!(spawns, allowed, "{name}: pembuatan proses hanya boleh di runtime.rs dan ffmpeg.rs");
         }
     }
 }
