@@ -1,0 +1,9 @@
+/* Tombol Copy Lua Script Path + toast */
+.lua-toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: 90vw; padding: 8px 14px;
+  border: 1px solid var(--line, #444); border-radius: 8px; background: var(--panel, #222); color: inherit; font-size: 13px;
+  opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 50; }
+.lua-toast.show { opacity: 1; }
+.lua-toast.warn { border-color: var(--warn, #d9a400); }
+.lua-manual { margin: 6px 0; display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.lua-manual[hidden] { display: none; }
+.lua-manual input { flex: 1; min-width: 0; }

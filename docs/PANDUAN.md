@@ -1,4 +1,6 @@
-# Panduan obs-chat-hub v0.7.0 (untuk pemula)
+# Panduan obs-chat-hub v0.8.5 (untuk pemula)
+
+> **Penting (v0.8.5):** fitur **Multistream / Relay FFmpeg sudah dihapus**. Abaikan semua bagian di panduan ini yang membahas Multistream, FFmpeg, ingest, atau Start Multistream; kirim ke beberapa platform langsung dari OBS. Tombol **Spotify** kini bernama **Now Playing** dan bawaannya membaca lagu dari Windows (Spotify Desktop/Web, YouTube, YouTube Music) tanpa Client ID dan login; pilihan **Sumber** ada di modalnya. Info terbaru: [`README.md`](../README.md) dan [`CONFIGURATION.md`](CONFIGURATION.md).
 
 Panduan santai buat kamu yang mau pakai obs-chat-hub tanpa pusing urusan teknis. Kalau ada istilah asing, aku jelaskan singkat di tempatnya.
 
@@ -31,33 +33,34 @@ Semua berjalan di komputermu sendiri. Program hanya bisa diakses dari komputer y
 
 ### A. Pakai installer (paling gampang)
 
-1. Jalankan file **`obs-chat-hub-setup-0.7.0.exe`**.
+1. Jalankan file **`obs-chat-hub-setup-0.8.0.exe`**.
    - Windows mungkin menampilkan peringatan "aplikasi tidak dikenal" karena installer belum ditandatangani secara digital. **(Catatan: masih perlu dicek/disesuaikan)** Kalau kamu yakin file ini dari sumber yang benar, lanjutkan lewat tombol detail/"tetap jalankan".
 2. Installer memasang untuk pengguna Windows yang sedang aktif (tidak butuh administrator) ke folder `%LOCALAPPDATA%\Programs\obs-chat-hub`.
 3. Di halaman tugas tambahan ada dua pilihan:
    - **Buat pintasan di Desktop** (tidak tercentang secara bawaan).
-   - **Salin skrip peluncur ke folder scripts OBS Studio** (tercentang). Skrip ini membuat obs-chat-hub otomatis menyala dan mati bersama OBS.
-4. Kalau skrip dicentang, muncul halaman **Lokasi OBS Studio**. Biasanya OBS sudah terdeteksi otomatis. Kalau OBS-mu di tempat lain, pilih foldernya; kalau dikosongkan, skrip disalin ke folder cadangan `%APPDATA%\obs-studio\scripts`.
-   - Folder OBS di `Program Files` hanya bisa ditulis kalau installer dijalankan sebagai administrator. Kalau tidak, skrip masuk ke folder cadangan tadi (tidak masalah).
-   - Kalau OBS sedang terbuka, installer akan mengingatkan: tutup lalu buka OBS lagi sebelum menambahkan skrip.
+   - **Salin skrip Lua ke OBS Studio** (tercentang). Skrip ini membuat obs-chat-hub otomatis menyala dan mati bersama OBS.
+4. Skrip Lua **selalu** terpasang di folder `scripts` di dalam folder program, apa pun pilihanmu. Kalau opsi salin dicentang, installer juga menyalinnya ke `%APPDATA%\obs-studio\basic\scripts`, tapi **hanya kalau** folder `%APPDATA%\obs-studio` ada.
+   - Kalau folder itu tidak ada (OBS belum terpasang, OBS portable, atau OBS di drive lain), salinan dilewati tanpa error dan layar akhir memberi catatan lokasi skripnya.
+   - Kalau OBS (`obs64.exe`) sedang berjalan, muncul pertanyaan: **Ya** = tetap salin, **Tidak** = lewati. Setelah menyalin, tutup lalu buka OBS lagi.
+   - Menyalin file saja belum memasang skrip di OBS: kamu tetap menambahkannya lewat Tools > Scripts > + (lihat Langkah 7). **(Catatan: masih perlu dicek/disesuaikan)** apakah OBS memuatnya otomatis belum diuji.
 5. Di layar akhir ada pilihan **Jalankan obs-chat-hub sekarang** (tidak tercentang secara bawaan) dan info lokasi skrip OBS.
 6. Menu Start punya dua pintasan: **obs-chat-hub** dan **obs-chat-hub - folder data**.
 
 **Update:** jalankan installer versi baru di atas yang lama. Program dan tampilan diganti, tapi folder **data** (pengaturan, suara, tema, log, stream key) **tidak disentuh**.
 
-**Hapus program:** saat uninstall kamu ditanya apakah data ikut dihapus. Pilih *No* kalau mau menyimpannya.
+**Hapus program:** saat uninstall kamu ditanya apakah data ikut dihapus. Pilih *No* kalau mau menyimpannya. Kalau OBS sedang berjalan, kamu juga ditanya apakah salinan skrip di folder OBS dihapus sekarang (bawaan: dibiarkan).
 
 ### B. Versi portable (tanpa installer)
 
-1. Ekstrak **`obs-chat-hub-0.7.0-portable.zip`** ke folder yang bisa ditulis (jangan ke tempat terlarang seperti `Program Files`).
+1. Ekstrak **`obs-chat-hub-0.8.0-portable.zip`** ke folder yang bisa ditulis (jangan ke tempat terlarang seperti `Program Files`).
 2. Jalankan `obs-chat-hub.exe` dari folder itu. Folder `skin` dan `data` harus berada di samping file exe.
-3. Skrip OBS tidak terpasang otomatis; ada di folder `obs-scripts` (lihat bagian 4, langkah 5).
+3. Skrip OBS tidak disalin otomatis; ada di folder `scripts` (lihat Langkah 7, atau pakai tombol **Copy Lua Script Path** di panel).
 
 ### C. Mode pengembang (untuk yang mengerti kode)
 
 Ada di [`README.md`](../README.md) bagian instalasi dan build (butuh Rust). Tidak perlu untuk pemakaian biasa.
 
-> Catatan: nama file installer/zip di atas mengikuti skrip build. Build rilis v0.7.0 terbaru belum dijalankan ulang, jadi pastikan nama file yang kamu terima sama. **(Catatan: masih perlu dicek/disesuaikan)**
+> Catatan: nama file installer/zip di atas mengikuti skrip build. Build rilis v0.8.0 belum dijalankan ulang di Windows, jadi pastikan nama file yang kamu terima sama. **(Catatan: masih perlu dicek/disesuaikan)**
 
 ## 4. Cara pakai harian
 
@@ -149,12 +152,20 @@ Status: *Stopped* (berhenti), *Waiting OBS* (menunggu OBS mengirim video), *Conn
 
 **Otomatis lewat skrip OBS:** di OBS buka Tools > Scripts, pilih skrip `obs-chat-hub-launcher.lua`. Ada pilihan "Multistream: Start All saat streaming OBS dimulai" (bawaan mati) dan "Multistream: Stop All saat streaming OBS berhenti" (bawaan hidup). Kalau tidak ada Relay aplikasi yang aktif, perintah Start itu ditolak tanpa pesan di OBS.
 
+### Spotify Now Playing (opsional): tampilkan lagu yang diputar
+
+1. Buka [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), buat aplikasi (gratis, milikmu sendiri). Di pengaturannya, tambahkan Redirect URI **persis**: `http://127.0.0.1:3939/spotify/callback`. Salin **Client ID**-nya (bukan rahasia).
+2. Di panel tekan **Spotify**, tempel Client ID, tekan **Simpan**, lalu **Hubungkan Spotify**. Browser membuka halaman izin Spotify; setujui. Kalau tab tidak terbuka dari dock OBS, salin tautan yang muncul ke browser biasa. **(Catatan: masih perlu dicek/disesuaikan)** perilaku popup di dock OBS belum diuji.
+3. Di OBS tambah **Browser Source** dengan alamat `http://127.0.0.1:3939/skin/now-playing.html` (juga ada di tombol **URL OBS**). Tambahan di ujung alamat: `?cover=0` (tanpa gambar sampul), `?progress=0` (tanpa bar), `?debug=1` (tampilkan alasan kalau kartunya kosong).
+
+Kalau belum terhubung atau tidak ada lagu, kartu sengaja tidak muncul; chat dan alert tetap jalan. Untuk mencabut akses, tekan **Putuskan** (atau cabut di akun Spotify). Fitur ini tidak berafiliasi dengan Spotify.
+
 ### Langkah 7: Pasang skrip OBS (sekali saja, kalau belum)
 
 Skrip ini yang membuat program menyala dan mati bersama OBS.
 
 1. Di OBS: **Tools > Scripts**, tombol **+**.
-2. Pilih file `obs-chat-hub-launcher.lua` (lokasinya ditampilkan di layar akhir installer, atau di folder `obs-scripts`).
+2. Pilih file `obs-chat-hub-launcher.lua`. Lokasinya ditampilkan di layar akhir installer (folder `scripts` di dalam folder program). Cara cepat: di panel obs-chat-hub tekan **Copy Lua Script Path**, lalu tempel path-nya di kotak nama file. Kalau file tidak ada, panel memberi peringatan beserta lokasi yang dicari.
 3. Pilihan yang ada: jalankan otomatis saat OBS dibuka (bawaan hidup), hentikan saat OBS ditutup (bawaan hidup), dua pilihan multistream di atas, serta tombol **Start server** dan **Stop server**. Kalau lokasi program belum terisi, isi **Lokasi obs-chat-hub.exe**.
 
 ### Mulai dan selesai streaming
@@ -184,6 +195,7 @@ Skrip ini yang membuat program menyala dan mati bersama OBS.
 | Platform lama (Facebook/Kick/lainnya) hilang dari Multistream | Sengaja disembunyikan: hanya YouTube, TikTok, Twitch. Datanya tidak dihapus. |
 | Jumlah penonton tampil `-` | Platform belum terhubung atau datanya belum ada. Platform seperti itu tidak ikut dijumlahkan. |
 | Twitch Follow tidak muncul | Memang belum didukung (butuh login resmi Twitch). Dari Twitch yang muncul: Sub, Gift Sub, Bits. YouTube hanya Super Chat. TikTok: Gift, Follow, Sub. |
+| Spotify: kartu tidak muncul | Tambahkan `?debug=1` di alamat Browser Source untuk melihat alasannya. Biasanya Client ID belum diisi, belum tekan Hubungkan, tidak ada lagu yang diputar, atau Redirect URI di dashboard Spotify tidak sama persis. |
 | Kadang chat/penonton TikTok atau YouTube berhenti jalan | Bagian ini memakai jalur tidak resmi, bisa berubah atau diblokir platform sewaktu-waktu. |
 | Monitor chat tidak mau turun | Tekan **Chat terbaru** di sudut monitor. Auto-scroll berhenti saat kamu menggulir ke atas. |
 

@@ -129,9 +129,41 @@
       }
     }
 
+    /* Penonton bergabung (TikTok, opsional lewat config joins.enabled). Gaya ringan; tema boleh
+       menimpanya lewat .chat-item--join. Semua teks lewat textContent. */
+    var joinStyle = document.createElement('style');
+    joinStyle.textContent = ':where(.chat-item--join){opacity:.72;font-size:.85em;font-style:italic}' +
+      ':where(.chat-item--join .chat-sep){display:none}';
+    document.head.appendChild(joinStyle);
+
+    function addJoin(ev) {
+      var platform = String(ev.platform || '').toLowerCase();
+      var row = document.createElement('div');
+      row.className = 'chat-item chat-item--join' + (platform ? ' chat-item--' + platform : '');
+
+      var iconSpan = document.createElement('span');
+      iconSpan.className = 'platform-icon';
+      iconSpan.innerHTML = icons[platform] || icons['default'] || icons.globe || ''; /* markup dari theme.js */
+      row.appendChild(iconSpan);
+
+      var nameSpan = document.createElement('span');
+      nameSpan.className = 'chat-name';
+      nameSpan.textContent = String(ev.username || 'anon');
+      row.appendChild(nameSpan);
+
+      var body = document.createElement('span');
+      body.className = 'chat-msg';
+      body.textContent = ' ' + String(ev.message || 'bergabung ke live');
+      row.appendChild(body);
+
+      chatList.appendChild(row);
+      while (chatList.children.length > MAX_ITEMS) chatList.removeChild(chatList.firstChild);
+    }
+
     var sfx = HubCommon.createSfx();
     HubCommon.connect(function (ev) {
       if (ev.type === 'chat') addMessage(ev);
+      else if (ev.type === 'join') addJoin(ev);
       else if (SFX_ON) sfx.handle(ev);
     });
   }

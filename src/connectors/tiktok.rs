@@ -4,7 +4,7 @@
 //! Sinyal supporter TikTok: Follow, Gift, Subscribe (session cache) + penanda
 //! follower/subscriber/gift-giver yang dibawa pesan chat itu sendiri.
 
-use piratetok_live_rs::structs::proto::{EmoteData, UserIdentity, UserIdentityContext};
+use piratetok_live_rs::structs::proto::{EmoteData, UserIdentity, UserIdentityContext, WebcastMemberMessage};
 use piratetok_live_rs::structs::TikTokLiveEvent;
 use piratetok_live_rs::TikTokLive;
 use tokio_util::sync::CancellationToken;
@@ -112,6 +112,20 @@ pub async fn run_session(
                 let alert = AlertEvent::new(Platform::Tiktok, AlertKind::Sub, sender.name.clone(), detail, "");
                 hub.ingest(Inbound::Alert { alert, supporter: Some((sender, Reason::Subscriber)) });
             }
+            // Penonton masuk. `Join` adalah event turunan dari `Member` (keduanya dikirim crate untuk
+            // pesan yang sama), jadi hanya `Join` yang dipakai agar tidak dobel.
+            TikTokLiveEvent::Join(msg) => {
+                match join_sender(&msg) {
+                    Some(sender) => {
+                        if debug_on() {
+                            eprintln!("[tiktok] join diterima: {} (member_count={})", sender.name, msg.member_count);
+                        }
+                        hub.ingest(Inbound::Join { sender });
+                    }
+                    None if debug_on() => eprintln!("[tiktok] join diabaikan: tanpa identitas pengguna"),
+                    None => {}
+                }
+            }
             // Penonton aktif saat ini (`viewer_count`). `total_user` adalah akumulasi, sengaja tidak dipakai.
             TikTokLiveEvent::RoomUserSeq(m) => {
                 hub.set_viewer_count(Platform::Tiktok, m.viewer_count.max(0) as u64);
@@ -124,6 +138,20 @@ pub async fn run_session(
             _ => {}
         }
     }
+}
+
+/// Log debug singkat (join dll.) hanya bila `OBS_CHAT_HUB_DEBUG=1`, agar console tidak banjir saat live ramai.
+fn debug_on() -> bool {
+    std::env::var("OBS_CHAT_HUB_DEBUG").is_ok_and(|v| v == "1")
+}
+
+/// Pengirim untuk event join; `None` bila datanya tidak punya identitas (nama kosong dan id 0).
+fn join_sender(msg: &WebcastMemberMessage) -> Option<Sender> {
+    let u = msg.user.as_ref()?;
+    if u.nickname.trim().is_empty() && u.user_id == 0 {
+        return None;
+    }
+    Some(sender_of(Some(u), None))
 }
 
 fn sender_of(user: Option<&UserIdentity>, ctx: Option<&UserIdentityContext>) -> Sender {
@@ -207,7 +235,7 @@ pub(crate) fn merge_emotes(comment: &str, mut emotes: Vec<(usize, String)>) -> V
 
 #[cfg(test)]
 mod tests {
-    use super::{badge_of, clean_username, merge_emotes, sender_of};
+    use super::{badge_of, clean_username, join_sender, merge_emotes, sender_of};
     use crate::cache::Reason;
     use crate::models::MessagePart;
     use piratetok_live_rs::structs::proto::UserIdentityContext;
@@ -221,6 +249,18 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(",")
+    }
+
+    #[test]
+    fn join_sender_needs_identity() {
+        use piratetok_live_rs::structs::proto::{UserIdentity, WebcastMemberMessage};
+        assert!(join_sender(&WebcastMemberMessage::default()).is_none());
+        let empty = WebcastMemberMessage { user: Some(UserIdentity::default()), ..Default::default() };
+        assert!(join_sender(&empty).is_none());
+        let u = UserIdentity { nickname: " Ani ".into(), user_id: 42, ..Default::default() };
+        let s = join_sender(&WebcastMemberMessage { user: Some(u), ..Default::default() }).unwrap();
+        assert_eq!((s.name.as_str(), s.key.as_str()), ("Ani", "42"));
+        assert!(s.flag.is_none());
     }
 
     #[test]

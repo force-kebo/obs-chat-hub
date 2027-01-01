@@ -1,21 +1,23 @@
-# Konfigurasi obs-chat-hub v0.7.0
+# Konfigurasi obs-chat-hub v0.8.5
 
-Semua nilai di sini diambil dari kode (`src/config.rs`, `src/multistream/config.rs`, `src/multistream/ffmpeg.rs`, `src/main.rs`, `skin/*.js`, `obs-scripts/*.lua`, `installer/*`). Gambaran sistem: [`ARCHITECTURE.md`](ARCHITECTURE.md). Hal yang tidak ada di kode ditandai **TODO**.
+Semua nilai di sini diambil dari kode (`src/config.rs`, `src/nowplaying.rs`, `src/main.rs`, `skin/*.js`, `obs-scripts/*.lua`, `installer/*`). Gambaran sistem: [`ARCHITECTURE.md`](ARCHITECTURE.md). Hal yang tidak ada di kode ditandai **TODO**.
+
+Sejak v0.8.5 multistream dan relay FFmpeg sudah dihapus: tidak ada `multistream.json`, `relay_targets.json`, port ingest, atau pencarian FFmpeg. Berkas lama itu, bila masih ada di `data\`, tidak dibaca dan tidak dihapus.
 
 ## Ringkasan
 
 | Sumber | Ada? |
 |---|---|
 | Flag CLI | `--version`/`-V`, `--print-default-config` saja |
-| Variabel lingkungan | `OBS_CHAT_HUB_HOME`; plus variabel Windows/PATH yang dibaca untuk mencari FFmpeg |
-| Berkas | `data/config.json`, `data/multistream.json`, `data/relay_targets.json`, `data/session_cache.json` |
+| Variabel lingkungan | `OBS_CHAT_HUB_HOME`, `OBS_CHAT_HUB_DEBUG` |
+| Berkas | `data/config.json`, `data/nowplaying.json`, `data/spotify.json`, `data/session_cache.json` |
 | Alamat/port server | **Tetap** `127.0.0.1:3939` (konstanta; tidak bisa diubah lewat config/env) |
-| Query URL overlay | `chat.html`, `alerts.html` (bagian akhir) |
+| Query URL overlay | `chat.html`, `alerts.html`, `now-playing.html` |
 
 ## Flag baris perintah
 
 ```powershell
-obs-chat-hub.exe --version               # cetak "obs-chat-hub 0.7.0" lalu keluar
+obs-chat-hub.exe --version               # cetak "obs-chat-hub 0.8.5" lalu keluar
 obs-chat-hub.exe -V                      # sama
 obs-chat-hub.exe --print-default-config  # cetak config.json bawaan (JSON) lalu keluar; dipakai build-release.ps1
 ```
@@ -27,8 +29,7 @@ Hanya argumen pertama yang diperiksa; argumen lain diabaikan dan server dijalank
 | Variabel | Tipe | Bawaan | Dampak |
 |---|---|---|---|
 | `OBS_CHAT_HUB_HOME` | path | tidak diset | Akar aplikasi: folder yang berisi `skin\` dan `data\`. Urutan penentuan akar (`Paths::resolve`): `OBS_CHAT_HUB_HOME` → folder kerja bila ada `skin\` → folder exe → `.` |
-
-Dibaca hanya untuk mencari FFmpeg (tidak untuk dikonfigurasi): `PATH`, `LOCALAPPDATA`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramData`, `USERPROFILE`, `SystemDrive`.
+| `OBS_CHAT_HUB_DEBUG` | `1` | tidak diset | Bila `1`, konektor TikTok mencetak log singkat untuk event join ("[tiktok] join diterima: ..." / "diabaikan: tanpa identitas pengguna") |
 
 Tidak ada variabel untuk port, token, atau kunci API. **TODO**: tidak ada override port server.
 
@@ -38,9 +39,9 @@ Semua di `<akar>\data\` (dibuat otomatis: `sounds\`, `themes\`, `logs\`). Berkas
 
 | Berkas | Skema | Isi | Rahasia? |
 |---|---|---|---|
-| `config.json` | `0.3.5` | soundboard, akses, alert, sesi, penonton | Tidak |
-| `multistream.json` | `0.5.0` | URL server + stream key target, lokasi ffmpeg, ingest (juga `mode`, `max_fanout_targets`, routing) | **Ya** (stream key); tidak ikut Git/paket |
-| `relay_targets.json` | `0.7.0` | routing relay tanpa rahasia | Tidak |
+| `config.json` | `0.3.5` | soundboard, akses, alert, sesi, penonton, joins | Tidak |
+| `nowplaying.json` | - | pilihan Sumber Now Playing (`auto`, `spotify`, `youtube`, `spotify_api`) | Tidak |
+| `spotify.json` | - | Client ID + refresh token (hanya mode Lanjutan: Spotify API) | **Ya** |
 | `session_cache.json` | - | snapshot supporter sesi | Tidak |
 | `logs/chat_log_YYYY-MM-DD.jsonl` | - | satu baris JSON per pesan chat | Berisi isi chat |
 | `sounds/`, `themes/` | - | suara hasil upload, tema pribadi | Tidak |
@@ -70,7 +71,8 @@ Nilai bawaan persis keluaran `--print-default-config`:
                           "super_chat": {"enabled":false,"sound":null,"volume":0.8,"cooldown_ms":3000},
                           "bits":       {"enabled":false,"sound":null,"volume":0.8,"cooldown_ms":3000} } },
   "session": { "restore_snapshot": true, "ttl_hours": 12 },
-  "viewers": { "enabled": true, "interval_secs": 20, "youtube": true, "twitch": true }
+  "viewers": { "enabled": true, "interval_secs": 20, "youtube": true, "twitch": true },
+  "joins": { "enabled": true, "cooldown_secs": 600 }
 }
 ```
 
@@ -126,90 +128,39 @@ Command: `name` (`!` + huruf kecil/angka/`_`, total 2–25 karakter, dikecilkan 
 | `viewers.interval_secs` | int | `20` | 10–300 | Interval polling YouTube/Twitch; angka dianggap lama setelah `max(3×interval, 60)` detik |
 | `viewers.youtube` / `.twitch` | bool | `true` | - | Ikut polling (TikTok dari stream sendiri) |
 
-## `data/multistream.json` (skema 0.5.0, rahasia)
+### Penonton bergabung (`joins`, TikTok)
 
-Dibuat otomatis. Lokasi FFmpeg, ingest, dan kredensial target. Contoh:
+| Kunci | Tipe | Bawaan | Batas | Dampak |
+|---|---|---|---|---|
+| `joins.enabled` | bool | **`true`** (sejak v0.8.5; sebelumnya `false`) | - | Penonton TikTok yang masuk live tampil di overlay chat sebagai baris ringan "bergabung ke live". Platform lain tidak mengirim event ini |
+| `joins.cooldown_secs` | int | `600` | 5–86400 | Jeda minimum per pengguna sebelum join yang sama tampil lagi; join pertama seorang pengguna tidak pernah diblokir. Di luar rentang = berkas ditolak saat dimuat |
+
+Join tidak masuk log chat, tidak memicu soundboard, dan tidak menandai supporter. Berkas lama tanpa bagian ini terbaca dengan bawaan baru (aktif). Untuk mematikan: set `"enabled": false` di `data\config.json` saat aplikasi berhenti (belum ada kontrol di panel). Debug singkat: `OBS_CHAT_HUB_DEBUG=1`.
+
+## Now Playing (v0.8.5)
+
+Bawaan: **Auto (SMTC)**, membaca sesi media Windows (Spotify Desktop/Web, YouTube, YouTube Music di Chrome/Edge/PWA) tanpa Client ID, login, atau Premium. Berbasis event, bukan polling cepat. Hanya Windows; di OS lain statusnya `error`/`idle`.
+
+`data/nowplaying.json`: `{"source":"auto"}`. Nilai: `auto` (sesi aktif terbaik), `spotify` (hanya sesi Spotify), `youtube` (sesi browser mana pun, karena SMTC tidak tahu situsnya), `spotify_api` (Lanjutan: OAuth PKCE lewat `src/spotify.rs`). Berkas tidak ada atau rusak = `auto`. Diubah dari dropdown **Sumber** di modal Now Playing.
+
+API: `GET /api/nowplaying` (kontrak sama dengan `/api/spotify/status` ditambah `source`), `PUT /api/nowplaying/source` (`{"source":"..."}`), `GET /api/nowplaying/cover` (gambar thumbnail yang di-cache sekali per lagu, maks 2 MB), `GET /api/spotify/skins`.
+
+### `data/spotify.json` (hanya mode Lanjutan)
+
+Dibuat saat Client ID pertama disimpan dari panel. Berisi rahasia: jangan dibagikan atau di-commit (diabaikan `.gitignore` lewat `/data/*`). Tidak pernah dikirim balik oleh API.
 
 ```json
-{
-  "schema_version": "0.5.0",
-  "ffmpeg_path": "",
-  "ingest": { "port": 1935, "app": "live", "key": "main" },
-  "targets": [
-    { "id": "t1", "name": "TikTok", "platform": "tiktok", "rtmp_url": "rtmp://host.example/app", "stream_key": "abcd1234",
-      "enabled": true, "source": "rust_relay", "relay_mode": "copy" }
-  ],
-  "mode": "hybrid",
-  "max_fanout_targets": 3
-}
+{ "client_id": "<32 karakter heksadesimal>", "refresh_token": "<diisi otomatis setelah Hubungkan>" }
 ```
 
-| Kunci | Tipe | Bawaan | Validasi | Dampak |
-|---|---|---|---|---|
-| `schema_version` | string | `"0.5.0"` | ditolak bila lebih baru | Dinaikkan otomatis ke nilai aplikasi saat menyimpan |
-| `ffmpeg_path` | string | `""` | ≤ 400 karakter, tanpa karakter kontrol | Kosong = cari otomatis (lihat di bawah) |
-| `ingest.port` | int | `1935` | 1024–65535, bukan 3939 | Port ingest RTMP lokal. Tidak bisa diubah saat ada target berjalan |
-| `ingest.app` / `ingest.key` | string | `"live"` / `"main"` | `a-z A-Z 0-9 - _`, 1–40 | Bagian jalur ingest: `rtmp://127.0.0.1:<port>/<app>/<key>` |
-| `targets[]` | objek | `[]` | maks 12 entri; `id` unik | Lihat tabel target |
-| `mode` | `"hybrid"` \| `"relay"` | `hybrid` | `relay` menolak `obs_direct` aktif | Hanya via berkas (tidak ada API/UI) |
-| `max_fanout_targets` | int | `3` | 1–3 (batas keras) | Batas target `rust_relay` aktif |
+- Berkas tidak ada atau rusak = dianggap belum diatur (tidak menghentikan aplikasi).
+- Mengganti Client ID menghapus `refresh_token`. Tombol **Putuskan** hanya menghapus `refresh_token`.
+- Redirect URI yang harus terdaftar di dashboard Spotify: `http://127.0.0.1:3939/spotify/callback`. Scope: `user-read-currently-playing`.
+- Tidak ikut paket installer/portable.
 
-**Target** (`targets[]`):
+### Skin overlay
 
-| Kunci | Tipe | Bawaan | Validasi | Dampak |
-|---|---|---|---|---|
-| `id` | string | - | `a-z 0-9 - _`, 1–40 | Dibuat otomatis `t1`, `t2`, ... |
-| `name` | string | - | 1–40 karakter, tanpa karakter kontrol | Label |
-| `platform` | string | `"custom"` | huruf kecil/angka/`-_`, ≤ 20 | Hanya `youtube`/`tiktok`/`twitch` yang bisa dibuat lewat API; lainnya = tersembunyi (data tetap) |
-| `rtmp_url` | string | `""` | `rtmp://` atau `rtmps://`, ≤ 500, tanpa spasi/kutip/`\`/userinfo | Server tujuan (tanpa key) |
-| `stream_key` | string | `""` | wajib bila dipakai; ≤ 300, tanpa spasi/kontrol | **Rahasia**. Tidak pernah dikirim balik oleh API (hanya `****` + 4 karakter terakhir). Boleh kosong bersama `rtmp_url` hanya untuk `obs_direct` |
-| `enabled` | bool | `true` | - | Ikut Start dan dihitung ke batas |
-| `source` | `"rust_relay"` \| `"obs_direct"` | `rust_relay` | - | Siapa yang mengirim |
-| `relay_mode` | `"copy"` \| `"none"` | `copy` | harus cocok: `rust_relay`→`copy`, `obs_direct`→`none` | Selalu pass-through `-c copy` |
-
-Aturan lintas target (galat berkode): `MAX_TARGETS_EXCEEDED` (> `max_fanout_targets` target `rust_relay` aktif bernama platform bawaan), `OBS_DIRECT_LIMIT` (> 1 `obs_direct` aktif), `DUPLICATE_PLATFORM` (satu platform bawaan dipakai dua target aktif). Platform tersembunyi tidak dihitung/diperiksa.
-
-### Lokasi FFmpeg
-
-`locate()` memakai `ffmpeg_path` bila filenya ada; bila tidak, urutan pencarian (hanya cek file, tidak menjalankan):
-
-1. `<akar>\ffmpeg\ffmpeg.exe`, `<akar>\ffmpeg.exe`
-2. setiap folder di `PATH`
-3. `%LOCALAPPDATA%\Microsoft\WinGet\Links`, lalu `...\WinGet\Packages\Gyan.FFmpeg*\bin` dan `...\ffmpeg-*\bin`
-4. `%ProgramFiles%` dan `%ProgramFiles(x86)%` → `ffmpeg\bin`, `FFmpeg\bin`
-5. `<SystemDrive>\ffmpeg\bin`
-6. `%ProgramData%\chocolatey\bin`
-7. `%USERPROFILE%\scoop\shims` dan `...\scoop\apps\ffmpeg\current\bin`
-
-Di non-Windows namanya `ffmpeg` (tanpa `.exe`). Tidak ketemu: chat tetap jalan; Start relay ditolak dengan pesan yang menyebut `installer\ensure-ffmpeg.ps1` (**TODO**: berkas itu belum ada).
-
-## `data/relay_targets.json` (skema 0.7.0, tanpa rahasia)
-
-Kontrak routing. Dibuat/ditulis ulang otomatis dari konfigurasi saat ada perubahan. Contoh:
-
-```json
-{
-  "schema_version": "0.7.0",
-  "max_fanout_targets": 3,
-  "mode": "hybrid",
-  "output_canvas": "follow_obs",
-  "ingest": { "port": 1935, "app": "live", "key": "main" },
-  "ingest_url": "rtmp://127.0.0.1:1935/live",
-  "targets": [
-    { "id": "t1", "name": "YouTube", "platform": "youtube", "enabled": true, "source": "obs_direct", "relay_mode": "none", "stream_key_ref": "" },
-    { "id": "t2", "name": "TikTok",  "platform": "tiktok",  "enabled": true, "source": "rust_relay", "relay_mode": "copy", "stream_key_ref": "t2" }
-  ]
-}
-```
-
-| Kunci | Tipe | Bawaan | Dampak |
-|---|---|---|---|
-| `output_canvas` | string | `"follow_obs"` | Satu-satunya nilai yang diterima; selainnya galat. Tidak ada re-encode/vertical |
-| `ingest_url` | string | turunan `ingest` | Informasi saja; tidak dibaca saat memuat |
-| `targets[].stream_key_ref` | string | id target | Menunjuk id di `multistream.json`. Kosong = pakai `id`. Entri `obs_direct` dengan ref kosong dan tanpa kredensial dibuat dari entri routing; ref lain yang tidak ada di `multistream.json` = galat (tidak ditebak) |
-| lainnya | | | Sama seperti di `multistream.json`; berkas ini yang menang saat memuat |
-
-Migrasi dari v0.6.0 (bila `relay_targets.json` belum ada): target `vertical_reencode` dimatikan, salinan platform ganda dimatikan, kelebihan di atas 3 dimatikan; data tetap. `multistream.json.bak-0.6.0` disalin sekali bila berkas lama memuat `vertical_enabled`.
+`skin\spotify-themes\<nama>\theme.css` ditambahkan di atas `skin\now-playing.css`. Pakai `now-playing.html?skin=<nama>` (atau `?theme=`). Nama: huruf, angka, `_`, `-` (maks 40); id tidak valid atau file tidak ada = tampilan dasar. Selektor yang aman diubah: `.np .np-cover .np-body .np-title .np-artist .np-bar .np-fill .paused`.
 
 ## Query URL overlay
 
@@ -223,6 +174,10 @@ Migrasi dari v0.6.0 (bila `relay_targets.json` belum ada): target `vertical_reen
 | | `ms` | int 2000–30000 | `6000` | Lama tiap alert tampil (ms) |
 | | `queue` | int 1–100 | `30` | Antrean maksimal; kelebihan dibuang |
 | | `sfx` | `0` | hidup | `0` mematikan semua suara (soundboard + alert) di halaman ini |
+| `now-playing.html` | `skin` / `theme` | id skin | kosong | Skin tambahan (lihat di atas) |
+| | `cover` | `0` | tampil | `0` menyembunyikan sampul |
+| | `progress` | `0` | tampil | `0` menyembunyikan progress bar (bar dihitung lokal dari waktu terima terakhir) |
+| | `debug` | `1` | mati | Menampilkan alasan kartu tersembunyi |
 
 Tema: `theme.json` (`name`, `version`, `script`, `description`; maks 64 KiB; `name` dipotong 60 karakter), `chat.css` dan/atau `alerts.css` (minimal salah satu), `theme.js` hanya dimuat bila `"script": true`. Maks 100 tema terdaftar.
 
@@ -233,8 +188,7 @@ Tema: `theme.json` (`name`, `version`, `script`, `description`; maks 64 KiB; `na
 | `exe_path` | path | terdeteksi (path tertanam installer → folder skrip → folder induk) | Lokasi `obs-chat-hub.exe` |
 | `auto_start` | bool | `true` | Jalankan aplikasi saat skrip dimuat |
 | `auto_stop` | bool | `true` | Tutup aplikasi saat skrip dibongkar (halus lewat `/api/shutdown`, lalu `taskkill`) |
-| `ms_auto_start` | bool | `false` | `POST /api/multistream/start-all` saat streaming OBS mulai |
-| `ms_auto_stop` | bool | `true` | `POST /api/multistream/stop-all` saat streaming OBS berhenti |
+| `ms_auto_start`, `ms_auto_stop` | bool | `false` / `true` | **Sisa**: memanggil `/api/multistream/*` yang sudah dihapus di v0.8.5, jadi tidak berefek (respons 404 diabaikan). Skrip Lua sengaja tidak diubah di rilis ini |
 
 Khusus Windows (`tasklist`, `taskkill`, `curl.exe`).
 
@@ -247,27 +201,25 @@ Khusus Windows (`tasklist`, `taskkill`, `curl.exe`).
 | `-SkipInstaller` | switch | mati | Hanya paket + zip |
 | `-Iscc` | path | `""` (cari otomatis di Program Files, LocalAppData, PATH) | Lokasi `ISCC.exe` |
 
-Versi dibaca dari `Cargo.toml` (`version = "..."`) dan dikirim ke ISCC sebagai `/DAppVersion=<versi>`; juga `/DStageDir=` dan `/DOutDir=`. Di `obs-chat-hub.iss`, nilai cadangan `AppVersion` = `0.7.0` hanya dipakai bila ISCC dijalankan tanpa `/DAppVersion`.
+Versi dibaca dari `Cargo.toml` dan dikirim ke ISCC sebagai `/DAppVersion=<versi>`; juga `/DStageDir=` dan `/DOutDir=`. Nilai cadangan `AppVersion` di `obs-chat-hub.iss` = `0.8.5`. Skrip gagal bila `data\spotify.json`, `data\nowplaying.json`, atau sisa `skin\multistream.*` ikut paket.
 
-Profil release (`Cargo.toml`): `lto = "thin"`, `codegen-units = 1`, `strip = true`.
+Profil release (`Cargo.toml`): `lto = "thin"`, `codegen-units = 1`, `strip = true`. Dependensi khusus Windows: crate `windows` 0.58 (fitur `Foundation`, `Foundation_Collections`, `Media_Control`, `Storage_Streams`, `Win32_System_WinRT`).
 
 ## Konstanta di kode (tidak bisa dikonfigurasi)
 
 | Nilai | Lokasi | Keterangan |
 |---|---|---|
 | `127.0.0.1:3939` | `main.rs` `ADDR` | Alamat server; Host/Origin lain ditolak (`403`) |
-| `MAX_TARGETS` 12, `MAX_FANOUT_TARGETS` 3, `MAX_OBS_DIRECT` 1 | `multistream/config.rs` | Batas target |
-| Backoff relay 2, 5, 10, 20 dtk lalu `error` | `runtime.rs` `backoff()` | |
 | Backoff konektor 3, 5, 10, 20, 30 dtk; sesi sehat ≥ 60 dtk me-reset | `connectors/mod.rs` | |
 | Polling chat YouTube 3 dtk | `connectors/youtube.rs` | |
 | Antrean soundboard tertunda maks 8 | `soundboard.rs` `MAX_PENDING` | Lebih dari itu → `Busy` |
-| Penyangga TS 4096 potongan × 1316 B | `runtime.rs` | ≈ 5 MB |
+| Thumbnail SMTC maks 2 MB, debounce event 150 ms | `nowplaying.rs`/`smtc.rs` | |
+| Peta cooldown join maks 4096 entri | `hub.rs` `JoinGate` | |
 | Teks TTS dipotong 200 karakter, riwayat chat panel 300 | `panel.js` | |
 
 ## Known discrepancies
 
-- `docs/PANDUAN.md` kini panduan awam v0.7.0 dan tidak lagi memuat referensi config; acuan konfigurasi adalah dokumen ini.
-- `multistream.json` menyimpan juga `mode`, `max_fanout_targets`, dan routing target, duplikat dengan `relay_targets.json`; saat memuat, `relay_targets.json` yang menang.
-- `installer\ensure-ffmpeg.ps1` dirujuk di pesan galat/UI tetapi tidak ada.
+- `docs/PANDUAN.md` adalah panduan awam; acuan konfigurasi adalah dokumen ini.
+- Properti `ms_auto_*` di skrip Lua OBS masih ada tetapi tidak berfungsi sejak multistream dihapus.
+- Kode SMTC (`#[cfg(windows)]`) belum pernah dikompilasi/diuji di lingkungan pengembangan non-Windows: jalankan `cargo check` di Windows.
 - `build-release.ps1` menjalankan `cargo test`/`cargo build --release` tanpa `--locked`.
-- Daftar lengkap ketidaksesuaian: lihat "Known discrepancies" di [`ARCHITECTURE.md`](ARCHITECTURE.md#known-discrepancies).

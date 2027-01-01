@@ -1,0 +1,7 @@
+/* Skin "compact": kartu kecil satu baris untuk pojok layar. Menimpa now-playing.css. */
+.np { width: 300px; gap: 10px; padding: 8px 12px 8px 8px; border-radius: 12px; background: rgba(15, 15, 20, 0.7);
+  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+.np-cover { width: 44px; height: 44px; border-radius: 8px; }
+.np-title { font-size: 14px; }
+.np-artist { font-size: 12px; }
+.np-bar { margin-top: 6px; height: 3px; }

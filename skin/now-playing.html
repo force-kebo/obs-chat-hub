@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Now Playing</title>
+  <link rel="stylesheet" href="/skin/now-playing.css">
+</head>
+<body>
+  <!-- Overlay Spotify Now Playing untuk Browser Source OBS (latar transparan).
+       Opsi URL: ?skin=glass|compact|default (atau ?theme=; folder skin/spotify-themes/<id>/theme.css), ?cover=0 (tanpa sampul), ?progress=0 (tanpa bar progres), ?debug=1 (tampilkan status saat tidak ada lagu). -->
+  <div id="np" class="np" hidden aria-live="polite">
+    <img id="np-cover" class="np-cover" alt="" referrerpolicy="no-referrer" hidden>
+    <div class="np-body">
+      <div id="np-title" class="np-title"></div>
+      <div id="np-artist" class="np-artist"></div>
+      <div class="np-bar" id="np-bar"><div id="np-fill" class="np-fill"></div></div>
+    </div>
+  </div>
+  <div id="np-debug" class="np-debug" hidden></div>
+  <script src="/skin/now-playing.js"></script>
+</body>
+</html>

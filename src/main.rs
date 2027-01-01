@@ -1,12 +1,9 @@
-//! obs-chat-hub v0.7.0 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch,
-//! alert, dan jumpscare soundboard di OBS. Satu jalur WebSocket (`/ws`) untuk semua overlay.
+//! obs-chat-hub v0.8.5 - server lokal (axum + tokio) untuk chat YouTube/TikTok/Twitch, alert, soundboard,
+//! dan overlay Now Playing di OBS. Satu jalur WebSocket (`/ws`) untuk semua overlay.
 //!
-//! Halaman web ada di `skin/` (index.html = panel kontrol, chat.html, alerts.html, themes/);
-//! data pengguna ada di `data/` (config.json, sounds/, themes/, session_cache.json, logs/, relay_targets.json,
-//! multistream.json).
-//!
-//! Dua bagian yang sengaja terpisah: `ChatHubState` (chat, alert, soundboard, penonton) dan `RelayEngineState`
-//! (ingest + relay FFmpeg). Chat saja tidak pernah menyalakan ingest atau encoder video.
+//! Halaman web ada di `skin/` (index.html = panel kontrol, chat.html, alerts.html, now-playing.html, themes/);
+//! data pengguna ada di `data/` (config.json, sounds/, themes/, session_cache.json, logs/, spotify.json).
+//! Fokus rilis ini: overlay dan interaksi saja. Tidak ada multistream/relay video.
 
 mod access;
 mod cache;
@@ -15,8 +12,10 @@ mod connectors;
 mod hub;
 mod logger;
 mod models;
-mod multistream;
+mod nowplaying;
+mod smtc;
 mod soundboard;
+mod spotify;
 mod themes;
 mod viewers;
 
@@ -25,13 +24,13 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, FromRef, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRef, Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
@@ -40,44 +39,48 @@ use cache::SessionCache;
 use config::{Config, ConfigStore, Paths};
 use connectors::ConnectorManager;
 use hub::Hub;
-use multistream::{EnabledInput, Manager as MultistreamManager, MultistreamStore, SettingsInput, TargetInput};
 use models::{AlertKind, ApiResponse, ConnectRequest, DisconnectRequest, SoundSource, StatusResponse, WsEvent};
+use nowplaying::{NowPlayingState, Source};
 use soundboard::Soundboard;
+use spotify::SpotifyState;
 
 const ADDR: &str = "127.0.0.1:3939";
 const ALLOWED_HOSTS: [&str; 2] = ["127.0.0.1:3939", "localhost:3939"];
 const ALLOWED_ORIGINS: [&str; 2] = ["http://127.0.0.1:3939", "http://localhost:3939"];
 
-/// Chat, alert, soundboard, dan penonton. Tidak memegang apa pun dari relay video.
+/// Chat, alert, soundboard, dan penonton.
 #[derive(Clone)]
 struct ChatHubState {
     hub: Hub,
     manager: Arc<ConnectorManager>,
 }
 
-/// Ingest RTMP lokal + relay FFmpeg (`-c copy`, maks 3 target). Tidak ada proses yang berjalan sebelum Start.
-#[derive(Clone)]
-struct RelayEngineState {
-    multistream: MultistreamManager,
-}
-
 #[derive(Clone)]
 struct AppState {
     chat: ChatHubState,
-    relay: RelayEngineState,
     paths: Arc<Paths>,
     shutdown: Arc<Notify>,
+    /// Spotify Now Playing: terpisah dari chat dan alert; kegagalannya tidak memengaruhi keduanya.
+    spotify: SpotifyState,
+    /// Now Playing terpadu: SMTC (bawaan) atau Spotify API (Advanced).
+    np: NowPlayingState,
+}
+
+impl FromRef<AppState> for SpotifyState {
+    fn from_ref(s: &AppState) -> Self {
+        s.spotify.clone()
+    }
+}
+
+impl FromRef<AppState> for NowPlayingState {
+    fn from_ref(s: &AppState) -> Self {
+        s.np.clone()
+    }
 }
 
 impl FromRef<AppState> for ChatHubState {
     fn from_ref(s: &AppState) -> Self {
         s.chat.clone()
-    }
-}
-
-impl FromRef<AppState> for RelayEngineState {
-    fn from_ref(s: &AppState) -> Self {
-        s.relay.clone()
     }
 }
 
@@ -116,12 +119,6 @@ async fn main() {
     let logger = logger::start_chat_logger(log_rx, paths.logs.clone());
     let (events_tx, _) = broadcast::channel::<WsEvent>(1024);
     let soundboard = Soundboard::new(config.clone(), events_tx.clone(), paths.sounds.clone());
-    // Relay (FFmpeg): modul terpisah. Routing di data/relay_targets.json, URL server + stream key di data/multistream.json.
-    let ms_store = MultistreamStore::load_or_create(paths.relay_targets.clone(), paths.multistream.clone()).unwrap_or_else(|e| fatal(&e));
-    let app_root = paths.data.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| std::path::PathBuf::from("."));
-    // Deteksi lokasi FFmpeg hanya memeriksa file (tidak menjalankan apa pun), jadi mode chat saja tetap tanpa proses video.
-    let ffmpeg_found = multistream::ffmpeg::locate(&ms_store.get().ffmpeg_path, &app_root, &multistream::ffmpeg::SearchEnv::from_process());
-    let multistream = MultistreamManager::new(ms_store, events_tx.clone(), app_root);
     let hub = Hub::new(events_tx, log_tx, config, cache.clone(), soundboard);
     let manager = Arc::new(ConnectorManager::new(hub.clone()));
 
@@ -156,11 +153,13 @@ async fn main() {
         }
     });
 
+    let spotify = SpotifyState::load(paths.spotify.clone());
     let state = AppState {
         chat: ChatHubState { hub: hub.clone(), manager: manager.clone() },
-        relay: RelayEngineState { multistream: multistream.clone() },
         paths: Arc::new(paths.clone()),
         shutdown: shutdown.clone(),
+        spotify: spotify.clone(),
+        np: NowPlayingState::load(paths.nowplaying.clone(), spotify),
     };
     let app = router(state);
 
@@ -172,13 +171,10 @@ async fn main() {
     println!("  Panel kontrol (Dock OBS)   : http://{ADDR}/skin/");
     println!("  Overlay chat (Browser Src) : http://{ADDR}/skin/chat.html?theme=sample");
     println!("  Overlay alert + suara      : http://{ADDR}/skin/alerts.html?theme=sample");
+    println!("  Overlay Now Playing        : http://{ADDR}/skin/now-playing.html");
     println!("  Tema Anda                  : {}", paths.themes.display());
     println!("  WebSocket                  : ws://{ADDR}/ws");
     println!("  Folder data                : {}", paths.data.display());
-    match &ffmpeg_found {
-        Some(p) => println!("  FFmpeg (relay)             : {}", p.display()),
-        None => println!("  FFmpeg (relay)             : belum ditemukan - jalankan installer\\ensure-ffmpeg.ps1 atau isi lokasinya di Multistream (chat tetap jalan tanpa FFmpeg)"),
-    }
     if !paths.skin.join("index.html").exists() {
         eprintln!("PERINGATAN: folder skin tidak ditemukan di {} - halaman web tidak akan tampil.", paths.skin.display());
     }
@@ -197,8 +193,6 @@ async fn main() {
     }
 
     // Hentikan konektor dan simpan snapshot; setelah semua Sender di-drop, logger flush lalu berhenti.
-    // Hentikan FFmpeg (multistream) lebih dulu agar tidak ada proses yang tersisa.
-    multistream.shutdown().await;
     manager.shutdown().await;
     saver_token.cancel();
     let _ = saver.await;
@@ -225,18 +219,18 @@ fn router(state: AppState) -> Router {
         .route("/api/sfx/stop", post(sfx_stop))
         .route("/api/sfx/test", post(sfx_test))
         .route("/api/alerts/test", post(alert_sound_test))
-        .route("/api/multistream", get(ms_view))
-        .route("/api/multistream/settings", put(ms_settings))
-        .route("/api/multistream/ffmpeg", post(ms_ffmpeg))
-        .route("/api/multistream/targets", post(ms_add))
-        .route("/api/multistream/targets/{id}", put(ms_update).delete(ms_delete))
-        .route("/api/multistream/targets/{id}/enabled", put(ms_enabled))
-        .route("/api/multistream/targets/{id}/start", post(ms_start))
-        .route("/api/multistream/targets/{id}/stop", post(ms_stop))
-        .route("/api/multistream/start-all", post(ms_start_all))
-        .route("/api/multistream/stop-all", post(ms_stop_all))
         .route("/api/viewers", get(viewers_get))
         .route("/api/themes", get(themes_list))
+        .route("/api/obs-script", get(obs_script_info))
+        .route("/api/nowplaying", get(np_status))
+        .route("/api/nowplaying/source", put(np_set_source))
+        .route("/api/nowplaying/cover", get(np_cover))
+        .route("/api/spotify/status", get(spotify_status))
+        .route("/api/spotify/skins", get(spotify_skins))
+        .route("/api/spotify/config", put(spotify_config))
+        .route("/api/spotify/login", post(spotify_login))
+        .route("/api/spotify/disconnect", post(spotify_disconnect))
+        .route("/spotify/callback", get(spotify_callback))
         .route("/api/shutdown", post(shutdown_handler))
         .route("/api/session", get(session_get))
         .route("/api/session/reset", post(session_reset))
@@ -368,75 +362,6 @@ async fn alert_sound_test(State(st): State<ChatHubState>, Json(req): Json<AlertT
     }
 }
 
-// ---------- Multistream ----------
-
-async fn ms_view(State(st): State<RelayEngineState>) -> Json<multistream::MultistreamView> {
-    Json(st.multistream.view().await)
-}
-
-async fn ms_add(State(st): State<RelayEngineState>, Json(input): Json<TargetInput>) -> Response {
-    match st.multistream.add_target(input).await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => bad_request(e),
-    }
-}
-
-async fn ms_update(State(st): State<RelayEngineState>, Path(id): Path<String>, Json(input): Json<TargetInput>) -> Response {
-    match st.multistream.update_target(&id, input).await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => bad_request(e),
-    }
-}
-
-async fn ms_enabled(State(st): State<RelayEngineState>, Path(id): Path<String>, Json(input): Json<EnabledInput>) -> Response {
-    match st.multistream.set_enabled(&id, input.enabled).await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => bad_request(e),
-    }
-}
-
-async fn ms_delete(State(st): State<RelayEngineState>, Path(id): Path<String>) -> Response {
-    match st.multistream.delete_target(&id).await {
-        Ok(()) => Json(ApiResponse::ok(None)).into_response(),
-        Err(e) => bad_request(e),
-    }
-}
-
-async fn ms_start(State(st): State<RelayEngineState>, Path(id): Path<String>) -> Response {
-    match st.multistream.start_target(&id).await {
-        Ok(()) => Json(ApiResponse::ok(None)).into_response(),
-        Err(e) => bad_request(e),
-    }
-}
-
-async fn ms_stop(State(st): State<RelayEngineState>, Path(id): Path<String>) -> Json<ApiResponse> {
-    st.multistream.stop_target(&id).await;
-    Json(ApiResponse::ok(None))
-}
-
-async fn ms_start_all(State(st): State<RelayEngineState>) -> Response {
-    match st.multistream.start_all().await {
-        Ok(n) => Json(serde_json::json!({ "ok": true, "started": n })).into_response(),
-        Err(e) => bad_request(e),
-    }
-}
-
-async fn ms_stop_all(State(st): State<RelayEngineState>) -> Json<ApiResponse> {
-    st.multistream.stop_all().await;
-    Json(ApiResponse::ok(None))
-}
-
-async fn ms_settings(State(st): State<RelayEngineState>, Json(input): Json<SettingsInput>) -> Response {
-    match st.multistream.update_settings(input).await {
-        Ok(()) => Json(st.multistream.view().await).into_response(),
-        Err(e) => bad_request(e),
-    }
-}
-
-async fn ms_ffmpeg(State(st): State<RelayEngineState>) -> Json<multistream::ffmpeg::FfmpegInfo> {
-    Json(st.multistream.ffmpeg_info(true).await)
-}
-
 // ---------- Penonton aktif ----------
 
 async fn viewers_get(State(st): State<ChatHubState>) -> Json<models::ViewersSnapshot> {
@@ -456,6 +381,117 @@ async fn shutdown_handler(State(st): State<AppState>) -> Json<ApiResponse> {
     Json(ApiResponse::ok(None))
 }
 
+// ---------- Skrip Lua OBS ----------
+
+/// Lokasi skrip Lua peluncur untuk tombol "Copy Lua Script Path" di panel. Hanya memeriksa keberadaan file.
+#[derive(serde::Serialize)]
+struct ObsScriptInfo {
+    ok: bool,
+    path: String,
+    exists: bool,
+}
+
+async fn obs_script_info(State(st): State<AppState>) -> Json<ObsScriptInfo> {
+    let (path, exists) = st.paths.obs_script();
+    Json(ObsScriptInfo { ok: true, path: path.display().to_string(), exists })
+}
+
+// ---------- Now Playing (SMTC bawaan, Spotify API opsional) ----------
+
+#[derive(Serialize)]
+struct SpotifySkins {
+    ok: bool,
+    skins: Vec<String>,
+}
+
+async fn spotify_skins(State(st): State<AppState>) -> Json<SpotifySkins> {
+    Json(SpotifySkins { ok: true, skins: spotify::list_skins(&st.paths.skin.join("spotify-themes")).await })
+}
+
+async fn np_status(State(np): State<NowPlayingState>) -> Json<nowplaying::NpView> {
+    Json(np.status().await)
+}
+
+#[derive(Deserialize)]
+struct NpSourceInput {
+    source: Source,
+}
+
+async fn np_set_source(State(np): State<NowPlayingState>, Json(input): Json<NpSourceInput>) -> Response {
+    match np.set_source(input.source) {
+        Ok(()) => Json(np.status().await).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+/// Thumbnail sesi yang sedang dipilih (SMTC). Versi di query (`?v=`) membuat browser menyimpannya per lagu.
+async fn np_cover(State(np): State<NowPlayingState>) -> Response {
+    match np.cover() {
+        Some(c) => (
+            [(header::CONTENT_TYPE, c.mime), (header::CACHE_CONTROL, "private, max-age=3600"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")],
+            c.bytes.as_ref().clone(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn spotify_status(State(sp): State<SpotifyState>) -> Json<spotify::StatusView> {
+    Json(sp.status().await)
+}
+
+#[derive(Deserialize)]
+struct SpotifyConfigInput {
+    client_id: String,
+}
+
+async fn spotify_config(State(sp): State<SpotifyState>, Json(input): Json<SpotifyConfigInput>) -> Response {
+    match sp.set_client_id(&input.client_id).await {
+        Ok(()) => Json(ApiResponse::ok(None)).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn spotify_login(State(sp): State<SpotifyState>) -> Response {
+    match sp.begin_login().await {
+        Ok(url) => Json(serde_json::json!({ "ok": true, "url": url })).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn spotify_disconnect(State(sp): State<SpotifyState>) -> Response {
+    match sp.disconnect().await {
+        Ok(()) => Json(ApiResponse::ok(None)).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct SpotifyCallback {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Halaman hasil login Spotify (dibuka browser setelah Spotify mengarahkan balik). Teks tetap, tanpa sumber luar.
+async fn spotify_callback(State(sp): State<SpotifyState>, Query(q): Query<SpotifyCallback>) -> Response {
+    let result = match (q.error.as_deref(), q.code.as_deref(), q.state.as_deref()) {
+        (Some(_), _, _) => Err("Spotify membatalkan atau menolak izin. Anda bisa mencoba lagi dari panel.".to_string()),
+        (None, Some(code), Some(state)) => sp.finish_login(code, state).await,
+        _ => Err("parameter callback tidak lengkap".to_string()),
+    };
+    let (title, body) = match result {
+        Ok(()) => ("Spotify terhubung", "Selesai. Tab ini boleh ditutup; kembali ke panel obs-chat-hub.".to_string()),
+        Err(e) => ("Spotify gagal terhubung", html_escape(&e)),
+    };
+    let page = format!("<!doctype html><meta charset=\"utf-8\"><title>{title}</title><body style=\"font-family:sans-serif;padding:2rem\"><h1>{title}</h1><p>{body}</p></body>");
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::REFERRER_POLICY, "no-referrer")], page).into_response()
+}
+
 // ---------- Session cache ----------
 
 async fn session_get(State(st): State<ChatHubState>) -> Json<cache::SessionSummary> {
@@ -471,12 +507,12 @@ async fn session_reset(State(st): State<ChatHubState>) -> Json<ApiResponse> {
 
 async fn ws_handler(State(st): State<AppState>, ws: WebSocketUpgrade) -> Response {
     let rx = st.chat.hub.subscribe();
-    let initial = vec![WsEvent::Viewers(st.chat.hub.viewers_snapshot()), WsEvent::Multistream(st.relay.multistream.snapshot())];
+    let initial = vec![WsEvent::Viewers(st.chat.hub.viewers_snapshot())];
     ws.on_upgrade(move |socket| ws_session(socket, rx, initial))
 }
 
 async fn ws_session(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>, initial: Vec<WsEvent>) {
-    // Klien baru langsung menerima keadaan terkini (penonton, multistream), tanpa menunggu perubahan berikutnya.
+    // Klien baru langsung menerima keadaan terkini (penonton), tanpa menunggu perubahan berikutnya.
     for ev in initial {
         if let Ok(json) = serde_json::to_string(&ev) {
             if socket.send(Message::Text(json.into())).await.is_err() {
@@ -506,10 +542,14 @@ async fn ws_session(mut socket: WebSocket, mut rx: broadcast::Receiver<WsEvent>,
 
 #[cfg(test)]
 mod tests {
-    //! Pemisahan `ChatHubState` / `RelayEngineState`: modul chat tidak boleh menyentuh relay/FFmpeg, dan relay
-    //! tidak boleh menyentuh modul chat. Diperiksa dari kode sumbernya agar pelanggaran langsung ketahuan di CI.
+    //! Batas keamanan diperiksa dari kode sumbernya agar pelanggaran langsung ketahuan di CI: aplikasi tidak
+    //! menjalankan proses luar dan tidak memakai API yang menyentuh proses/jendela lain (hooking, injeksi,
+    //! akses memori, input simulasi). Tes ini sengaja tidak memeriksa blok `#[cfg(test)]` tiap berkas.
 
-    const CHAT: [(&str, &str); 11] = [
+    const SOURCES: [(&str, &str); 17] = [
+        ("main.rs", include_str!("main.rs")),
+        ("config.rs", include_str!("config.rs")),
+        ("models.rs", include_str!("models.rs")),
         ("hub.rs", include_str!("hub.rs")),
         ("cache.rs", include_str!("cache.rs")),
         ("access.rs", include_str!("access.rs")),
@@ -517,52 +557,40 @@ mod tests {
         ("logger.rs", include_str!("logger.rs")),
         ("soundboard.rs", include_str!("soundboard.rs")),
         ("themes.rs", include_str!("themes.rs")),
+        ("spotify.rs", include_str!("spotify.rs")),
+        ("nowplaying.rs", include_str!("nowplaying.rs")),
+        ("smtc.rs", include_str!("smtc.rs")),
         ("connectors/mod.rs", include_str!("connectors/mod.rs")),
         ("connectors/tiktok.rs", include_str!("connectors/tiktok.rs")),
         ("connectors/twitch.rs", include_str!("connectors/twitch.rs")),
         ("connectors/youtube.rs", include_str!("connectors/youtube.rs")),
     ];
 
-    const RELAY: [(&str, &str); 5] = [
-        ("multistream.rs", include_str!("multistream.rs")),
-        ("multistream/config.rs", include_str!("multistream/config.rs")),
-        ("multistream/ffmpeg.rs", include_str!("multistream/ffmpeg.rs")),
-        ("multistream/runtime.rs", include_str!("multistream/runtime.rs")),
-        ("multistream/ts.rs", include_str!("multistream/ts.rs")),
-    ];
-
     fn code_only(src: &str) -> String {
-        // Abaikan blok tes agar kata kunci di dalam tes (mis. nama modul) tidak dihitung.
         src.split("#[cfg(test)]").next().unwrap_or("").to_string()
     }
 
     #[test]
-    fn chat_modules_never_reference_the_relay_engine() {
-        for (name, src) in CHAT {
+    fn app_never_spawns_processes() {
+        for (name, src) in SOURCES {
             let code = code_only(src);
-            for banned in ["multistream", "RelayEngineState", "ffmpeg", "FFmpeg", "Command::new", "tokio::process", "process::Command"] {
-                assert!(!code.contains(banned), "{name} (chat) tidak boleh memuat \"{banned}\": chat saja tidak boleh memicu ingest/encoder video");
+            for banned in ["Command::new", "tokio::process", "process::Command"] {
+                assert!(!code.contains(banned), "{name}: tidak boleh menjalankan proses luar (\"{banned}\")");
             }
         }
     }
 
     #[test]
-    fn relay_engine_never_references_chat_modules() {
-        for (name, src) in RELAY {
+    fn app_never_touches_other_processes_or_windows() {
+        for (name, src) in SOURCES {
             let code = code_only(src);
-            for banned in ["crate::hub", "crate::connectors", "crate::soundboard", "crate::cache", "crate::viewers", "ChatHubState", "ConnectorManager"] {
-                assert!(!code.contains(banned), "{name} (relay) tidak boleh memuat \"{banned}\"");
+            for banned in [
+                "ReadProcessMemory", "WriteProcessMemory", "VirtualAllocEx", "CreateRemoteThread", "OpenProcess",
+                "SetWindowsHookEx", "LoadLibrary", "SendInput", "mouse_event", "keybd_event", "SetForegroundWindow",
+                "FindWindow", "PostMessage", "SendMessage",
+            ] {
+                assert!(!code.contains(banned), "{name}: API terlarang \"{banned}\" (batas anti-cheat)");
             }
-        }
-    }
-
-    #[test]
-    fn only_the_relay_modules_spawn_processes() {
-        // Satu-satunya proses luar yang dijalankan aplikasi adalah FFmpeg, dari dua berkas relay ini.
-        for (name, src) in CHAT.iter().chain(RELAY.iter()) {
-            let spawns = code_only(src).contains("Command::new");
-            let allowed = matches!(*name, "multistream/runtime.rs" | "multistream/ffmpeg.rs");
-            assert_eq!(spawns, allowed, "{name}: pembuatan proses hanya boleh di runtime.rs dan ffmpeg.rs");
         }
     }
 }

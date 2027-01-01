@@ -43,7 +43,13 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stage "data") | Out-Null
 Write-Host "-- Menyusun paket (hanya file yang dibutuhkan, bukan folder target mentah)"
 Copy-Item "target\release\obs-chat-hub.exe" $stage
 Copy-Item "skin" $stage -Recurse
-Copy-Item "obs-scripts" $stage -Recurse
+# Skrip Lua OBS: semua *.lua di obs-scripts\ WAJIB masuk paket di scripts\ (installer menaruhnya di {app}\scripts\,
+# juga saat opsi salin-ke-OBS tidak dicentang). Tidak ada *.lua = build gagal.
+$luaSrc = @(Get-ChildItem -Path "obs-scripts" -Filter "*.lua" -File)
+if ($luaSrc.Count -eq 0) { throw "obs-scripts\ tidak berisi file *.lua" }
+$luaDir = Join-Path $stage "scripts"
+New-Item -ItemType Directory -Force -Path $luaDir | Out-Null
+Copy-Item -Path $luaSrc.FullName -Destination $luaDir
 Copy-Item "docs" $stage -Recurse
 Copy-Item "README.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.txt" $stage
 
@@ -54,9 +60,24 @@ if ($LASTEXITCODE -ne 0 -or $config -notmatch '"schema_version"') { throw "gagal
 
 # Pemeriksaan isi paket
 foreach ($must in @("obs-chat-hub.exe", "skin\index.html", "skin\chat.html", "skin\alerts.html",
-                    "skin\themes\sample\theme.json", "obs-scripts\obs-chat-hub-launcher.lua", "data\config.json",
+                    "skin\themes\sample\theme.json", "scripts\obs-chat-hub-launcher.lua", "data\config.json",
+                    "skin\now-playing.html", "skin\now-playing.css", "skin\now-playing.js", "skin\spotify.js",
+                    "skin\obs-script.js", "skin\obs-script.css",
+                    "skin\spotify-themes\default\theme.css", "skin\spotify-themes\glass\theme.css", "skin\spotify-themes\compact\theme.css",
                     "LICENSE", "THIRD_PARTY_NOTICES.txt")) {
     if (-not (Test-Path (Join-Path $stage $must))) { throw "paket tidak lengkap: $must" }
+}
+foreach ($l in $luaSrc) {
+    if (-not (Test-Path (Join-Path $luaDir $l.Name))) { throw "skrip Lua tidak ikut paket: $($l.Name)" }
+}
+if (Test-Path (Join-Path $stage "obs-scripts")) { throw "folder obs-scripts tidak boleh ada di paket (pakai scripts\)" }
+# Token Spotify (data\spotify.json) adalah data pengguna: tidak boleh ikut paket.
+if (Test-Path (Join-Path $stage "data\spotify.json")) { throw "data\spotify.json tidak boleh ada di paket" }
+# Pilihan sumber Now Playing (data\nowplaying.json) juga data pengguna.
+if (Test-Path (Join-Path $stage "data\nowplaying.json")) { throw "data\nowplaying.json tidak boleh ada di paket" }
+# v0.8.5: multistream/relay sudah dihapus; file sisanya tidak boleh ikut paket.
+foreach ($gone in @("skin\multistream.js", "skin\multistream.css")) {
+    if (Test-Path (Join-Path $stage $gone)) { throw "sisa multistream ikut paket: $gone" }
 }
 if (Test-Path (Join-Path $stage "target")) { throw "folder target tidak boleh ada di paket" }
 $exeMb = [math]::Round((Get-Item (Join-Path $stage "obs-chat-hub.exe")).Length / 1MB, 1)
@@ -64,7 +85,38 @@ Write-Host "   obs-chat-hub.exe: $exeMb MB"
 
 $zip = Join-Path $dist "obs-chat-hub-$ver-portable.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path $stage -DestinationPath $zip
+# Pembuat zip sendiri (bukan Compress-Archive): file dibuka dengan berbagi baca, dan dicoba ulang bila sedang dikunci
+# proses lain (pratinjau editor, antivirus, OneDrive). Isi zip sama: satu folder induk obs-chat-hub-<versi>\.
+Add-Type -AssemblyName System.IO.Compression
+function New-ReleaseZip([string]$SourceDir, [string]$ZipPath) {
+    $prefix = (Split-Path -Leaf $SourceDir)
+    $base = (Resolve-Path $SourceDir).Path.TrimEnd('\')
+    $zfs = [System.IO.File]::Open($ZipPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite)
+    try {
+        $za = New-Object System.IO.Compression.ZipArchive($zfs, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($f in (Get-ChildItem -LiteralPath $base -Recurse -File)) {
+                $rel = $f.FullName.Substring($base.Length).TrimStart('\').Replace('\', '/')
+                $in = $null
+                for ($try = 1; $try -le 8; $try++) {
+                    try {
+                        $in = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+                        break
+                    } catch [System.IO.IOException] {
+                        if ($try -eq 8) { throw "file dikunci proses lain: $($f.FullName). Tutup pratinjau/editor atau jeda antivirus/OneDrive untuk folder dist, lalu ulangi." }
+                        Start-Sleep -Milliseconds 750
+                    }
+                }
+                try {
+                    $entry = $za.CreateEntry("$prefix/$rel", [System.IO.Compression.CompressionLevel]::Optimal)
+                    $es = $entry.Open()
+                    try { $in.CopyTo($es) } finally { $es.Dispose() }
+                } finally { $in.Dispose() }
+            }
+        } finally { $za.Dispose() }
+    } finally { $zfs.Dispose() }
+}
+New-ReleaseZip $stage $zip
 Write-Host "-- Portabel: $zip"
 
 if ($SkipInstaller) { Write-Host "Selesai (installer dilewati)."; exit 0 }

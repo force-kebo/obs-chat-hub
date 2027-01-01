@@ -1,4 +1,6 @@
-# Arsitektur obs-chat-hub v0.7.0
+# Arsitektur obs-chat-hub v0.8.5
+
+> **Perubahan v0.8.5 (baca dulu):** multistream, relay FFmpeg, ingest RTMP, `RelayEngineState`, semua endpoint `/api/multistream*`, varian WS `multistream`, dan `src/multistream/` sudah **dihapus**; bagian di bawah yang membahasnya (versi 0.7/0.8.0) hanya riwayat dan belum dirapikan. Yang berlaku sekarang: `AppState { chat: ChatHubState, paths, shutdown, spotify: SpotifyState, np: NowPlayingState }`; WS hanya `chat`, `alert`, `join`, `sfx_play`, `sfx_stop`, `sfx_volume`, `viewers`. Now Playing: `src/smtc.rs` (Windows, thread tunggu-pesan berbasis event, thumbnail di-cache sekali per lagu) → `src/nowplaying.rs` (pemilihan sesi sesuai Sumber `auto`/`spotify`/`youtube`/`spotify_api`, normalisasi ke kontrak `spotify.rs`) → `GET /api/nowplaying`, `PUT /api/nowplaying/source`, `GET /api/nowplaying/cover`. Konfigurasi terkini: [`CONFIGURATION.md`](CONFIGURATION.md).
 
 Dokumen ini disusun dari kode di `src/`, `skin/`, `obs-scripts/`, dan `installer/`. Bagian yang belum ada di kode ditandai **TODO**; ketidaksesuaian antar berkas ada di [Known discrepancies](#known-discrepancies). Nilai konfigurasi: lihat [`CONFIGURATION.md`](CONFIGURATION.md).
 
@@ -71,13 +73,14 @@ Setiap perubahan lewat `modify()` (mutex tulis): baca → ubah → validasi → 
 | `src/access.rs`, `cache.rs`, `logger.rs`, `viewers.rs`, `themes.rs` | Aturan akses, session cache (maks 5000 user/platform), log `data/logs/chat_log_YYYY-MM-DD.jsonl`, penonton aktif, daftar tema |
 | `src/soundboard.rs` | Command, cooldown, upload aman (`MAX_UPLOAD_BYTES` 5 MiB, maks 200 file, isi file diperiksa), daftar/hapus suara |
 | `src/connectors/` | `mod.rs` (supervisor + `http_client`), `youtube.rs`, `tiktok.rs`, `twitch.rs` |
+| `src/spotify.rs` | Spotify Now Playing: OAuth PKCE, refresh token di `data/spotify.json`, cache status, parser lagu. Tidak dipakai chat maupun relay; `getrandom` untuk acak PKCE, SHA-256 ditulis sendiri (diuji vektor NIST/RFC 7636) |
 | `src/multistream.rs` | Tampilan API (`MultistreamView`), tambah/ubah/hapus target, `RelayView` |
 | `src/multistream/config.rs` | Kontrak `relay_targets.json`, `multistream.json`, validasi (batas 3, `OBS_DIRECT_LIMIT`, `DUPLICATE_PLATFORM`), migrasi |
 | `src/multistream/ffmpeg.rs` | Pencarian FFmpeg, deteksi versi, argumen ingest dan relay, penyamaran log |
 | `src/multistream/runtime.rs` | `Manager`: ingest, target, status, backoff, start/stop |
 | `src/multistream/ts.rs` | `TsAligner` paket MPEG-TS |
-| `skin/` | `index.html` + `panel.js` (dock), `modals.js` (popup), `multistream.js/.css`, `chat.html/.js`, `alerts.html/.js`, `common.js`, `themes/sample/` |
-| `obs-scripts/obs-chat-hub-launcher.lua` | Peluncur dan penutup aplikasi, pemicu Start/Stop All |
+| `skin/` | `index.html` + `panel.js` (dock), `modals.js` (popup), `multistream.js/.css`, `obs-script.js/.css` (tombol Copy Lua Script Path), `chat.html/.js`, `alerts.html/.js`, `common.js`, `themes/sample/` |
+| `obs-scripts/obs-chat-hub-launcher.lua` | Peluncur dan penutup aplikasi, pemicu Start/Stop All (di paket/terpasang: `scripts\`) |
 | `installer/` | `build-release.ps1`, `obs-chat-hub.iss` |
 
 ## 4. Integrasi eksternal
@@ -126,7 +129,9 @@ ffmpeg -hide_banner -loglevel info -nostats -fflags +genpts -probesize 1000000 -
 
 ### 4.5 Installer
 
-`obs-chat-hub.iss` (Inno Setup 6): `AppVersion` dikirim `build-release.ps1` lewat `/DAppVersion` (cadangan `0.7.0` bila ISCC dijalankan manual), `AppPublisher=Nutssyolo`, `VersionInfo*` diisi, tanpa UPX/packer. `[InstallDelete]` membersihkan `skin`, `obs-scripts`, `docs` sebelum menyalin; `data\*` bertanda `uninsneveruninstall` dan `data\config.json` memakai `onlyifdoesntexist`. Halaman wizard "Lokasi OBS Studio" mendeteksi OBS (registri, Program Files, Steam) dan menyalin skrip Lua dengan path exe tertanam (token `@OBS_CHAT_HUB_EXE@`), cadangan ke `%APPDATA%\obs-studio\scripts`. Installer menutup aplikasi lama lewat `POST /api/shutdown` lalu `taskkill`.
+`obs-chat-hub.iss` (Inno Setup 6): `AppVersion` dikirim `build-release.ps1` lewat `/DAppVersion` (cadangan `0.8.0` bila ISCC dijalankan manual), `AppPublisher=Nutssyolo`, `VersionInfo*` diisi, tanpa UPX/packer. `[InstallDelete]` membersihkan `skin`, `scripts`, `obs-scripts` (lama), `docs` sebelum menyalin; `data\*` bertanda `uninsneveruninstall` dan `data\config.json` memakai `onlyifdoesntexist`.
+
+**Skrip Lua (v0.8.0).** `build-release.ps1` menyalin semua `obs-scripts\*.lua` ke `scripts\` di paket (gagal bila tidak ada atau ada yang tidak ikut). `[Files]` memasang `scripts\*.lua` ke `{app}\scripts\` **tanpa `Tasks:`**, jadi selalu terpasang. Task `obsscript` (tercentang) hanya salinan tambahan: `InstallObsScript` (di `ssPostInstall`) menyalin launcher ke `%APPDATA%\obs-studio\basic\scripts\` dengan path exe tertanam (token `@OBS_CHAT_HUB_EXE@`) **hanya bila** `%APPDATA%\obs-studio` ada; bila tidak, dilewati tanpa error dan halaman akhir menampilkan catatan + lokasi `{app}\scripts\`. Bila `obs64.exe` berjalan: dialog Ya/Tidak (bawaan Tidak) pada mode interaktif, dilewati pada mode senyap. Uninstall: bila OBS berjalan, interaktif bertanya (bawaan: biarkan file), senyap tidak menghapus file; kunci registri `HKA\Software\obs-chat-hub` selalu dihapus. Wizard "Lokasi OBS Studio" dan penulisan ke folder Program Files OBS sudah dihapus. Kode Pascal ini belum dikompilasi dengan ISCC (Catatan: perlu dicek di Windows). Installer menutup aplikasi lama lewat `POST /api/shutdown` lalu `taskkill`.
 
 ## 5. API HTTP dan WebSocket
 
@@ -155,6 +160,12 @@ Semua rute melewati `local_guard`: `Host` harus `127.0.0.1:3939` atau `localhost
 | `POST /api/multistream/stop-all` | |
 | `GET /api/viewers` | `{"enabled":true,"total":1500,"platforms":[{"platform":"youtube","status":"live","count":1200},...]}` |
 | `GET /api/themes` · `GET /api/session` · `POST /api/session/reset` | |
+| `GET /api/obs-script` | `{"ok":true,"path":"C:\\...\\scripts\\obs-chat-hub-launcher.lua","exists":true}`; hanya memeriksa file (`scripts\` lalu `obs-scripts\`), dipakai tombol **Copy Lua Script Path** |
+| `GET /api/spotify/status` | `{"ok":true,"state":"playing","configured":true,"connected":true,"redirect_uri":"http://127.0.0.1:3939/spotify/callback","track":{"title":"...","artists":"A, B","album":"...","image":"https://...","url":null,"progress_ms":1000,"duration_ms":200000,"is_playing":true},"error":null}`; `state`: `not_configured`/`disconnected`/`idle`/`playing`/`paused`/`error`. Di-cache 2 dtk |
+| `PUT /api/spotify/config` | `{"client_id":"<32 hex>"}`; mengganti ID memutus akun lama |
+| `POST /api/spotify/login` | `{"ok":true,"url":"https://accounts.spotify.com/authorize?..."}` (PKCE S256, state acak, berlaku 10 menit) |
+| `POST /api/spotify/disconnect` | hapus refresh token, Client ID tetap |
+| `GET /spotify/callback` | tujuan redirect Spotify (`code`, `state`); halaman HTML tetap berisi hasil |
 | `POST /api/shutdown` | penutupan halus (dipakai skrip Lua dan installer) |
 
 ### 5.1 `GET /api/multistream`
@@ -215,6 +226,7 @@ Kode galat lain: `OBS_DIRECT_LIMIT` (lebih dari 1 `obs_direct` aktif), `DUPLICAT
 - **`mode: "relay"`** di `relay_targets.json` menolak target `obs_direct` yang aktif. Mode ini hanya bisa diatur dengan mengedit berkas; tidak ada API/UI untuknya. `max_fanout_targets` (1–3) juga hanya lewat berkas.
 - **`output_canvas`** selain `follow_obs` ditolak saat memuat. Tidak ada re-encode atau vertical terpisah.
 - **Pengaturan** (lokasi FFmpeg, ingest) tidak bisa diubah saat ada target berjalan. Target berjalan tidak bisa diubah/diedit URL-nya.
+- **Spotify**: hanya HTTPS ke `accounts.spotify.com` dan `api.spotify.com`; kegagalan apa pun hanya mengubah status di `/api/spotify/status` (tidak ada WebSocket/event, tidak menyentuh hub atau relay). Overlay `now-playing.html` mem-poll tiap 3 dtk. Gambar sampul dimuat browser dari CDN Spotify (hanya URL `https://`). Belum diuji dengan akun Spotify sungguhan (Catatan: perlu dicek).
 - **Skrip Lua `ms_auto_start`**: `start-all` ditolak (`"tidak ada target aktif; aktifkan minimal satu target"`) bila tidak ada `rust_relay` aktif; karena `curl` tidak ditunggu, penolakan itu tidak terlihat di OBS.
 - **Platform lama** (Facebook/Kick/custom) di `multistream.json` disembunyikan: tidak tampil, tidak dihitung batas, tidak dijalankan, datanya tetap tersimpan. API menolak menambah/mengubah ke platform itu.
 - **Batas jumlah**: `MAX_TARGETS` 12 entri tersimpan.
@@ -223,7 +235,7 @@ Kode galat lain: `OBS_DIRECT_LIMIT` (lebih dari 1 `obs_direct` aktif), `DUPLICAT
 - **Penonton YouTube/Twitch** dari jalur tidak resmi; gagal → platform tidak ikut total (tampil `-`). Angka dianggap kedaluwarsa setelah `max(3 × interval, 60)` detik.
 - **Session cache**: snapshot disimpan berkala (cek tiap 10 dtk, tulis bila berubah), dipulihkan bila belum melewati `session.ttl_hours`.
 - **Port 3939 tetap**; bila dipakai, aplikasi berhenti dengan pesan dan menunggu Enter.
-- **Pengujian**: tes unit/integrasi berjalan di sandbox Linux (103 lulus, 1 diabaikan). Belum diuji: streaming ke platform sungguhan, plugin multi-output OBS, dan jalur penonton YouTube/Twitch terhadap siaran langsung sungguhan.
+- **Pengujian**: tes unit/integrasi berjalan di sandbox Linux (110 lulus, 1 diabaikan). Belum diuji: streaming ke platform sungguhan, plugin multi-output OBS, dan jalur penonton YouTube/Twitch terhadap siaran langsung sungguhan.
 
 ## 7. TODO / belum terimplementasi di kode
 
@@ -233,7 +245,7 @@ Kode galat lain: `OBS_DIRECT_LIMIT` (lebih dari 1 `obs_direct` aktif), `DUPLICAT
 - Audit `cargo tree` dan build rilis v0.7.0 — belum dijalankan setelah perubahan terakhir.
 - UI/API untuk `mode: "relay"` dan `max_fanout_targets`.
 - Twitch Follow (butuh OAuth/EventSub), alert Follow/Sub YouTube.
-- v0.8.0 (backlog, tidak diimplementasikan): Spotify Now Playing (`now-playing.html`), setup wizard, auto-install skrip Lua.
+- Backlog (tidak diimplementasikan): setup wizard / onboarding ramah awam. Spotify Now Playing dan auto-install skrip Lua sudah ada di v0.8.0 (belum diuji di Windows bersih/akun Spotify sungguhan).
 
 ## Known discrepancies
 
@@ -246,3 +258,13 @@ Kode galat lain: `OBS_DIRECT_LIMIT` (lebih dari 1 `obs_direct` aktif), `DUPLICAT
 7. **`HANDOFF.md` menyebut mode "hybrid / relay penuh"** seolah dapat dipilih; di kode mode hanya bisa diubah dengan mengedit `relay_targets.json`.
 8. **Angka tes**: `HANDOFF.md` mencatat 98 lulus di Windows; sandbox Linux saat ini 103 lulus (setelah aturan `OBS_DIRECT_LIMIT`/`DUPLICATE_PLATFORM` ditambahkan). Belum dijalankan ulang di Windows.
 9. **Lokasi FFmpeg**: `HANDOFF.md` menyebut `data\config.json` sebagai tujuan awal, kode menyimpannya di `data\multistream.json` (`ffmpeg_path`).
+
+
+### Tambahan v0.8.0 (skin Spotify + event join)
+
+| Metode | Path | Keterangan |
+|---|---|---|
+| GET | `/api/spotify/skins` | `{ok, skins:[id...]}`: subfolder `skin/spotify-themes/<id>/` yang berisi `theme.css` (id `[A-Za-z0-9_-]{1,40}`) |
+
+- WebSocket `/ws` kini juga mengirim `{"type":"join","platform","username","message","timestamp"}` (hanya bila `joins.enabled`). Alur: `connectors/tiktok.rs` (`TikTokLiveEvent::Join`) → `Inbound::Join` → `Hub::ingest` (cek `joins.enabled` + `JoinGate` cooldown per pengguna) → `WsEvent::Join`. Tidak melewati logger, soundboard, atau session cache. Konsumen lama mengabaikan `type` yang tidak dikenal.
+- Skin Spotify dimuat sisi klien oleh `skin/now-playing.js` (`?skin=`/`?theme=`); server hanya menyajikan berkas statis lewat `/skin` dan daftar lewat endpoint di atas.

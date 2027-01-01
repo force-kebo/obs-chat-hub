@@ -258,17 +258,37 @@ pub struct ViewersSnapshot {
     pub platforms: Vec<PlatformViewers>,
 }
 
+/// Penonton bergabung ke live. Tidak masuk log chat dan tidak memicu soundboard.
+#[derive(Debug, Clone, Serialize)]
+pub struct JoinEvent {
+    pub timestamp: DateTime<Utc>,
+    pub platform: Platform,
+    pub username: String,
+    pub message: String,
+}
+
+impl JoinEvent {
+    pub fn new(platform: Platform, username: impl Into<String>) -> Self {
+        Self {
+            timestamp: Utc::now(),
+            platform,
+            username: clip(username.into().trim(), MAX_NAME_CHARS),
+            message: "bergabung ke live".to_string(),
+        }
+    }
+}
+
 /// Semua pesan di jalur WebSocket `/ws` memakai bentuk ini (field `type`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsEvent {
     Chat(ChatMessage),
     Alert(AlertEvent),
+    Join(JoinEvent),
     SfxPlay(SfxPlay),
     SfxStop,
     SfxVolume { volume: f32 },
     Viewers(ViewersSnapshot),
-    Multistream(crate::multistream::MultistreamSnapshot),
 }
 
 // ---------- Payload HTTP ----------
@@ -328,6 +348,15 @@ pub struct StatusResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_event_serializes_with_type_join() {
+        let v = serde_json::to_value(WsEvent::Join(JoinEvent::new(Platform::Tiktok, "  Budi "))).unwrap();
+        assert_eq!(v["type"], "join");
+        assert_eq!(v["platform"], "tiktok");
+        assert_eq!(v["username"], "Budi");
+        assert_eq!(v["message"], "bergabung ke live");
+    }
 
     #[test]
     fn ws_events_have_a_type_field_and_stay_clean() {

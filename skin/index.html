@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Panel Kontrol</title>
   <link rel="stylesheet" href="/skin/panel.css">
-  <link rel="stylesheet" href="/skin/multistream.css">
+  <link rel="stylesheet" href="/skin/obs-script.css">
 </head>
 <body>
   <header>
@@ -16,16 +16,11 @@
 
   <section class="quick" aria-label="Aksi cepat">
     <div class="quick-main">
-      <button type="button" id="qa-toggle" class="btn primary qa-toggle" aria-pressed="false">Start Multistream</button>
       <button type="button" id="qa-mute" class="btn qa-mute" aria-pressed="false" title="Bisukan atau aktifkan kembali suara alert" disabled>Suara alert: ON</button>
     </div>
-    <div id="qa-plat" class="quick-plat" role="group" aria-label="Platform yang ikut multistream"></div>
-    <div id="qa-hint" class="hint"></div>
-    <div id="qa-error" class="detail error" role="alert"></div>
   </section>
 
   <nav class="toolbar" aria-label="Alat live">
-    <button type="button" class="tool" data-open="modal-multistream">Multistream <span id="ms-badge" class="tool-badge" hidden></span></button>
     <button type="button" class="tool" data-open="modal-soundboard">Soundboard</button>
     <button type="button" class="tool" data-open="modal-alert">Alert</button>
   </nav>
@@ -67,6 +62,8 @@
     <button type="button" class="tool" data-open="modal-akses">Akses</button>
     <button type="button" class="tool" data-open="modal-penonton">Penonton</button>
     <button type="button" class="tool" data-open="modal-sesi">Sesi</button>
+    <button type="button" class="tool" data-open="modal-spotify">Now Playing</button>
+    <button type="button" class="tool" id="btn-copy-lua" title="Salin lokasi skrip Lua OBS ke clipboard">Copy Lua Script Path</button>
   </nav>
 
   <button type="button" id="btn-dock-bottom" class="jump jump-dock is-bottom" title="Gulir ke bagian paling bawah dock">&#8595; Bawah dock</button>
@@ -113,6 +110,7 @@
         <div class="urlrow"><span>Panel (Custom Browser Dock)</span><input readonly id="url-panel" aria-label="URL panel"></div>
         <div class="urlrow"><span>Chat (Browser Source)</span><select id="theme-chat" aria-label="Tema chat"></select><input readonly id="url-chat" aria-label="URL overlay chat"></div>
         <div class="urlrow"><span>Alert + suara (Browser Source)</span><select id="theme-alerts" aria-label="Tema alert"></select><input readonly id="url-alerts" aria-label="URL overlay alert"></div>
+        <div class="urlrow"><span>Now Playing (Browser Source)</span><select id="url-nowplaying-skin" aria-label="Skin Now Playing"></select><input readonly id="url-nowplaying" aria-label="URL overlay Now Playing"></div>
         <p class="hint">Klik kotak URL untuk memilih semuanya, salin dengan Ctrl+C, lalu tempel di OBS. Tema milik Anda ada di folder data\themes; tema bawaan di skin\themes.</p>
         <button type="button" id="themes-reload" class="btn small">Muat ulang daftar tema</button>
   
@@ -219,6 +217,35 @@
       </div>
     </div>
   </div>
+  <div class="modal" id="modal-spotify" role="dialog" aria-modal="true" aria-labelledby="t-modal-spotify" hidden>
+    <div class="modal-card">
+      <div class="modal-head"><h2 id="t-modal-spotify">Now Playing</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
+      <div class="modal-body">
+        <div id="sp-status" class="muted" role="status" aria-live="polite">Memuat status...</div>
+        <div id="sp-now" class="muted"></div>
+        <label>Sumber musik <select id="np-source" aria-label="Sumber Now Playing">
+          <option value="auto">Auto (SMTC) - bawaan</option>
+          <option value="spotify">Spotify</option>
+          <option value="youtube">YouTube &amp; YouTube Music</option>
+          <option value="spotify_api">Lanjutan: Spotify API (login)</option>
+        </select></label>
+        <p class="hint" id="np-source-hint">Auto membaca sesi media Windows (Spotify Desktop/Web, YouTube, YouTube Music di Chrome/Edge): tanpa Client ID, tanpa login. Pilihan YouTube mencocokkan sesi media browser mana pun.</p>
+        <div id="sp-api-box" hidden>
+        <label>Client ID Spotify <input id="sp-client" spellcheck="false" autocomplete="off" maxlength="32" placeholder="32 karakter dari dashboard Spotify" data-autofocus></label>
+        <div class="row wrap">
+          <button type="button" id="sp-save" class="btn">Simpan Client ID</button>
+          <button type="button" id="sp-login" class="btn primary" disabled>Hubungkan Spotify</button>
+          <button type="button" id="sp-disconnect" class="btn" disabled>Putuskan</button>
+        </div>
+        <div id="sp-login-box" hidden><label>Jika browser tidak terbuka, salin tautan ini ke browser biasa <input readonly id="sp-login-url" aria-label="Tautan otorisasi Spotify"></label></div>
+        <p class="hint">Mode Lanjutan butuh aplikasi Spotify milik Anda (gratis) di developer.spotify.com/dashboard. Daftarkan Redirect URI persis: <code id="sp-redirect">http://127.0.0.1:3939/spotify/callback</code>. Izin hanya membaca lagu yang diputar. Token disimpan di data\spotify.json, jangan dibagikan.</p>
+        </div>
+        <div class="urlrow"><span>Skin overlay</span><select id="sp-skin" aria-label="Skin Now Playing"></select><a id="sp-preview" class="btn small" href="/skin/now-playing.html" target="_blank" rel="noopener">Pratinjau</a></div>
+        <div class="urlrow"><span>Overlay (Browser Source)</span><input readonly id="sp-overlay-url" aria-label="URL overlay Now Playing"></div>
+        <p class="hint"> Opsi overlay: ?skin=&lt;nama&gt;, ?cover=0, ?progress=0, ?debug=1. Skin ada di folder skin\spotify-themes\&lt;nama&gt;\theme.css.</p>
+      </div>
+    </div>
+  </div>
   <div class="modal" id="modal-sesi" role="dialog" aria-modal="true" aria-labelledby="t-modal-sesi" hidden>
     <div class="modal-card">
       <div class="modal-head"><h2 id="t-modal-sesi">Sesi supporter</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
@@ -229,69 +256,14 @@
       </div>
     </div>
   </div>
-  <div class="modal" id="modal-multistream" role="dialog" aria-modal="true" aria-labelledby="t-modal-multistream" hidden>
-    <div class="modal-card modal-wide">
-      <div class="modal-head"><h2 id="t-modal-multistream">Multistream</h2><button type="button" class="modal-close" data-close aria-label="Tutup">&times;</button></div>
-      <div class="modal-body">
-    <div id="ms-ffmpeg" class="hint"></div>
-    <div class="ms-main">
-      <button type="button" id="ms-toggle" class="btn primary ms-toggle" aria-pressed="false">Start Multistream</button>
-      <div class="ms-ingest-state" id="ms-ingest-row">Ingest OBS: <span id="ms-ingest-state" class="badge st-stopped">Stopped</span> <span id="ms-ingest-detail" class="hint"></span></div>
-    </div>
-    <div class="ms-relay"><b id="ms-relay-count">Relay Targets: 0 / 3</b> <span class="hint">Pass-Through (Follow OBS Canvas, 0 extra encode, -c copy)</span></div>
-    <div id="ms-obs-list" class="hint" hidden></div>
-    <div id="ms-ingest-note" class="hint ms-note" hidden>Relay mengambil video dari ingest lokal: di OBS, tambahkan output kedua (mis. plugin multi-output) ke <b>rtmp://127.0.0.1:1935/live</b> (server dan key ada di Pengaturan di bawah). Stream utama OBS (Settings &gt; Stream) tidak terpengaruh.</div>
-    <div id="ms-summary" class="hint"></div>
-    <div id="ms-error" class="detail error" role="alert"></div>
-    <div id="ms-list" class="ms-list"></div>
-    <details id="ms-adv" class="ms-adv">
-      <summary>Pengaturan: URL &amp; key target, ingest OBS, FFmpeg</summary>
-    <form id="ms-form" class="ms-form" autocomplete="off" hidden>
-      <h3 id="ms-form-title">Atur target</h3>
-      <div class="row two">
-        <label>Nama <input id="ms-f-name" maxlength="40" required></label>
-        <label>Platform
-          <select id="ms-f-platform" disabled>
-            <option value="youtube">YouTube</option><option value="tiktok">TikTok</option><option value="twitch">Twitch</option>
-          </select>
-        </label>
-      </div>
-      <label>Dikirim oleh
-        <select id="ms-f-source">
-          <option value="rust_relay">Relay aplikasi (pass-through, -c copy)</option>
-          <option value="obs_direct">OBS langsung (stream utama di OBS)</option>
-        </select>
-      </label>
-      <div id="ms-source-hint" class="hint"></div>
-      <label>Server URL (rtmp:// atau rtmps://) <input id="ms-f-url" placeholder="rtmp://... (dari dashboard platform)" spellcheck="false" required></label>
-      <label>Stream key <input id="ms-f-key" type="password" autocomplete="new-password" spellcheck="false"></label>
-      <label class="check"><input type="checkbox" id="ms-f-enabled" checked> Ikut Start</label>
-      <div class="row"><button type="submit" class="btn primary" id="ms-save">Simpan</button><button type="button" class="btn" id="ms-cancel">Batal</button><button type="button" class="btn" id="ms-delete" hidden>Hapus target</button></div>
-    </form>
-    <div class="ms-ingest">
-      <div class="hint">Untuk target Relay aplikasi: kirim output kedua OBS (bukan stream utama di Settings &gt; Stream) ke dua kolom ini. Jika semua target dikirim OBS langsung, ingest ini tidak dipakai. Aplikasi menerima satu stream di sini dan meneruskannya apa adanya (pass-through, mengikuti kanvas OBS, tanpa re-encode) ke maksimal 3 platform aktif.</div>
-      <div class="ms-ingest-grid">
-        <label>Server <input readonly id="ms-ingest-url" aria-label="Server ingest untuk OBS"></label>
-        <label>Stream Key <input readonly id="ms-ingest-key" aria-label="Stream key ingest untuk OBS"></label>
-      </div>
-    </div>
-    <h3>Lanjutan</h3>
-      <label>Lokasi ffmpeg (kosong = otomatis) <input id="ms-s-ffmpeg" placeholder="C:\ffmpeg\bin\ffmpeg.exe" spellcheck="false"></label>
-      <div class="row two">
-        <label>Port ingest <input id="ms-s-port" type="number" min="1024" max="65535"></label>
-        <label>App <input id="ms-s-app" maxlength="40"></label>
-      </div>
-      <label>Key ingest <input id="ms-s-key" maxlength="40"></label>
-      <div class="row"><button type="button" class="btn" id="ms-s-save">Simpan pengaturan</button><button type="button" class="btn" id="ms-s-detect">Deteksi ulang FFmpeg</button></div>
-      <div class="hint">Pengaturan hanya bisa diubah saat semua target berhenti.</div>
-    </details>
-      </div>
-    </div>
-  </div>
+
+  <div id="lua-manual" class="lua-manual" hidden><label>Path skrip <input id="lua-manual-input" readonly aria-label="Path skrip Lua untuk disalin manual"></label></div>
+  <div id="lua-toast" class="lua-toast" role="status" aria-live="polite"></div>
 
   <script src="/skin/common.js"></script>
   <script src="/skin/modals.js"></script>
   <script src="/skin/panel.js"></script>
-  <script src="/skin/multistream.js"></script>
+  <script src="/skin/obs-script.js"></script>
+  <script src="/skin/spotify.js"></script>
 </body>
 </html>

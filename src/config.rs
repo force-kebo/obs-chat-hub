@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::models::{AlertKind, Platform, SoundSource};
 
 pub const SCHEMA_VERSION: &str = "0.3.5";
+/// Nama file skrip Lua peluncur untuk OBS.
+pub const OBS_SCRIPT_NAME: &str = "obs-chat-hub-launcher.lua";
 
 const MAX_COMMANDS: usize = 50;
 const MAX_POOL: usize = 100;
@@ -27,10 +29,10 @@ pub struct Paths {
     pub logs: PathBuf,
     pub config: PathBuf,
     pub session_cache: PathBuf,
-    /// Kredensial relay (URL server + stream key): `data/multistream.json`.
-    pub multistream: PathBuf,
-    /// Kontrak routing relay tanpa rahasia: `data/relay_targets.json`.
-    pub relay_targets: PathBuf,
+    /// Spotify Now Playing: Client ID + refresh token (rahasia), `data/spotify.json`.
+    pub spotify: PathBuf,
+    /// Pilihan sumber Now Playing (auto/spotify/youtube/spotify_api): `data/nowplaying.json`.
+    pub nowplaying: PathBuf,
 }
 
 impl Paths {
@@ -58,8 +60,8 @@ impl Paths {
             logs: data.join("logs"),
             config: data.join("config.json"),
             session_cache: data.join("session_cache.json"),
-            multistream: data.join("multistream.json"),
-            relay_targets: data.join("relay_targets.json"),
+            spotify: data.join("spotify.json"),
+            nowplaying: data.join("nowplaying.json"),
             data,
         }
     }
@@ -68,6 +70,23 @@ impl Paths {
         std::fs::create_dir_all(&self.sounds)?;
         std::fs::create_dir_all(&self.themes)?;
         std::fs::create_dir_all(&self.logs)
+    }
+
+    /// Akar aplikasi: folder yang berisi `skin/` dan `data/`.
+    pub fn root(&self) -> PathBuf {
+        self.data.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// Lokasi skrip Lua OBS dan apakah filenya ada. Paket/installer menaruhnya di `scripts/`;
+    /// pada repo (mode pengembangan) ada di `obs-scripts/`. Bila tidak ada keduanya, mengembalikan
+    /// lokasi `scripts/` dengan `false`. Hanya memeriksa file; tidak menyentuh OBS.
+    pub fn obs_script(&self) -> (PathBuf, bool) {
+        let root = self.root();
+        let candidates = [root.join("scripts").join(OBS_SCRIPT_NAME), root.join("obs-scripts").join(OBS_SCRIPT_NAME)];
+        match candidates.iter().find(|p| p.is_file()) {
+            Some(p) => (p.clone(), true),
+            None => (candidates[0].clone(), false),
+        }
     }
 }
 
@@ -309,6 +328,22 @@ impl Default for ViewersConfig {
     }
 }
 
+/// Event "penonton bergabung" (saat ini hanya TikTok). Bawaan AKTIF (v0.8.5, untuk tes); matikan dengan
+/// `enabled=false` bila chat terlalu ramai. Join pertama tiap pengguna selalu lolos; cooldown hanya menahan
+/// join berulang dari pengguna yang sama.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JoinsConfig {
+    pub enabled: bool,
+    pub cooldown_secs: u64,
+}
+
+impl Default for JoinsConfig {
+    fn default() -> Self {
+        Self { enabled: true, cooldown_secs: 600 }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -318,6 +353,7 @@ pub struct Config {
     pub alerts: AlertsConfig,
     pub session: SessionConfig,
     pub viewers: ViewersConfig,
+    pub joins: JoinsConfig,
 }
 
 impl Default for Config {
@@ -329,6 +365,7 @@ impl Default for Config {
             alerts: AlertsConfig::default(),
             session: SessionConfig::default(),
             viewers: ViewersConfig::default(),
+            joins: JoinsConfig::default(),
         }
     }
 }
@@ -517,6 +554,9 @@ impl Config {
         if !(10..=300).contains(&self.viewers.interval_secs) {
             return Err("viewers.interval_secs harus 10-300".into());
         }
+        if !(5..=86_400).contains(&self.joins.cooldown_secs) {
+            return Err("joins.cooldown_secs harus 5-86400".into());
+        }
         Ok(self)
     }
 }
@@ -582,6 +622,31 @@ mod tests {
 
     fn doms() -> Vec<String> {
         vec!["myinstants.com".into()]
+    }
+
+    #[test]
+    fn obs_script_prefers_scripts_dir_then_obs_scripts_and_reports_missing() {
+        let root = std::env::temp_dir().join(format!("ocs-luapath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let paths = Paths::at(root.clone());
+
+        let (p, exists) = paths.obs_script();
+        assert!(!exists, "belum ada file");
+        assert_eq!(p, root.join("scripts").join(OBS_SCRIPT_NAME), "lokasi yang dilaporkan: scripts/");
+
+        std::fs::create_dir_all(root.join("obs-scripts")).unwrap();
+        std::fs::write(root.join("obs-scripts").join(OBS_SCRIPT_NAME), "-- dev").unwrap();
+        let (p, exists) = paths.obs_script();
+        assert!(exists);
+        assert_eq!(p, root.join("obs-scripts").join(OBS_SCRIPT_NAME), "mode pengembangan memakai obs-scripts/");
+
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::write(root.join("scripts").join(OBS_SCRIPT_NAME), "-- paket").unwrap();
+        let (p, exists) = paths.obs_script();
+        assert!(exists);
+        assert_eq!(p, root.join("scripts").join(OBS_SCRIPT_NAME), "scripts/ didahulukan");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -652,6 +717,20 @@ mod tests {
         let mut c = Config::default();
         c.soundboard.volume = 7.0;
         assert_eq!(c.validate().unwrap().soundboard.volume, 1.0);
+    }
+
+    #[test]
+    fn joins_default_on_and_validated() {
+        let c = Config::default().validate().unwrap();
+        assert!(c.joins.enabled);
+        assert_eq!(c.joins.cooldown_secs, 600);
+        for bad in [0, 4, 86_401] {
+            let mut c = Config::default();
+            c.joins.cooldown_secs = bad;
+            assert!(c.validate().is_err(), "{bad}");
+        }
+        let old: Config = serde_json::from_str(r#"{"schema_version":"0.2.0"}"#).unwrap();
+        assert!(old.validate().unwrap().joins.enabled, "berkas lama tanpa bagian joins memakai bawaan (aktif)");
     }
 
     #[test]

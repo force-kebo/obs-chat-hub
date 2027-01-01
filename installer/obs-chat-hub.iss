@@ -1,17 +1,19 @@
 ; obs-chat-hub - installer sekali klik (Inno Setup 6)
 ; Build: jalankan installer\build-release.ps1 (otomatis menyusun paket lalu memanggil ISCC dan mengirim /DAppVersion
 ; dari Cargo.toml, jadi nomor versi hanya ada di satu tempat).
-; Manual: ISCC.exe /DAppVersion="0.7.0" /DStageDir="C:\jalur\dist\obs-chat-hub-0.7.0" /DOutDir="C:\jalur\dist" installer\obs-chat-hub.iss
+; Manual: ISCC.exe /DAppVersion="0.8.5" /DStageDir="C:\jalur\dist\obs-chat-hub-0.8.5" /DOutDir="C:\jalur\dist" installer\obs-chat-hub.iss
 ;
-; Paket hanya berisi: exe release (hasil optimasi), skin, skrip OBS, dokumentasi, config awal.
+; Paket hanya berisi: exe release (hasil optimasi), skin, skrip Lua OBS (scripts\), dokumentasi, config awal.
 ; Folder data pengguna (config, suara, tema, log) TIDAK pernah ditimpa atau dihapus saat update.
+; Semua *.lua SELALU dipasang ke {app}\scripts (tanpa [Tasks]). Task "obsscript" hanya salinan tambahan ke
+; %APPDATA%\obs-studio\basic\scripts, dan dilewati tanpa error bila folder %APPDATA%\obs-studio tidak ada.
 
 #define AppName "obs-chat-hub"
 #define AppPublisher "Nutssyolo"
 ; Versi dikirim oleh build-release.ps1 (/DAppVersion=...). Nilai di bawah hanya cadangan untuk ISCC manual
 ; tanpa /DAppVersion; samakan dengan Cargo.toml.
 #ifndef AppVersion
-  #define AppVersion "0.7.0"
+  #define AppVersion "0.8.5"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\obs-chat-hub-" + AppVersion
@@ -50,11 +52,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Buat pintasan di Desktop"; Flags: unchecked
-Name: "obsscript"; Description: "Salin skrip peluncur ke folder scripts OBS Studio"
+; Tercentang secara default. Dilewati (tanpa error) jika %APPDATA%\obs-studio tidak ada. Lihat InstallObsScript.
+Name: "obsscript"; Description: "Salin skrip Lua ke OBS Studio (%APPDATA%\obs-studio\basic\scripts) jika OBS terdeteksi"
 
 [InstallDelete]
 ; Skin bukan data pengguna: dibersihkan agar tidak ada sisa file versi lama. Tema pribadi ada di data\themes.
 Type: filesandordirs; Name: "{app}\skin"
+Type: filesandordirs; Name: "{app}\scripts"
+; Folder lama (v0.7.0 dan sebelumnya).
 Type: filesandordirs; Name: "{app}\obs-scripts"
 Type: filesandordirs; Name: "{app}\docs"
 
@@ -66,8 +71,10 @@ Name: "{app}\data\logs"; Flags: uninsneveruninstall
 
 [Files]
 Source: "{#StageDir}\obs-chat-hub.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Seluruh skin\ (termasuk now-playing.html/.css/.js, spotify.js, obs-script.*) ikut lewat baris ini.
 Source: "{#StageDir}\skin\*"; DestDir: "{app}\skin"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#StageDir}\obs-scripts\*"; DestDir: "{app}\obs-scripts"; Flags: ignoreversion
+; Wajib: semua *.lua selalu masuk {app}\scripts, tanpa Tasks, apa pun pilihan pengguna.
+Source: "{#StageDir}\scripts\*.lua"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "{#StageDir}\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -92,48 +99,10 @@ const
   RegKey = 'Software\obs-chat-hub';
 
 var
-  ObsPage: TInputDirWizardPage;
+  // File hasil salinan di folder scripts OBS; kosong jika tidak disalin.
   ObsScriptTarget: String;
-  ObsFallbackUsed: Boolean;
-
-{ ---------- Deteksi OBS ---------- }
-
-function LooksLikeObs(const Dir: String): Boolean;
-begin
-  Result := (Trim(Dir) <> '') and FileExists(AddBackslash(Trim(Dir)) + 'bin\64bit\obs64.exe');
-end;
-
-function DetectObsDir(): String;
-var
-  S: String;
-begin
-  Result := '';
-  if RegQueryStringValue(HKLM64, 'SOFTWARE\OBS Studio', '', S) and LooksLikeObs(S) then
-  begin
-    Result := S;
-    Exit;
-  end;
-  if RegQueryStringValue(HKCU, 'SOFTWARE\OBS Studio', '', S) and LooksLikeObs(S) then
-  begin
-    Result := S;
-    Exit;
-  end;
-  S := ExpandConstant('{commonpf64}\obs-studio');
-  if LooksLikeObs(S) then
-  begin
-    Result := S;
-    Exit;
-  end;
-  S := ExpandConstant('{commonpf32}\obs-studio');
-  if LooksLikeObs(S) then
-  begin
-    Result := S;
-    Exit;
-  end;
-  S := ExpandConstant('{commonpf32}\Steam\steamapps\common\OBS Studio');
-  if LooksLikeObs(S) then
-    Result := S;
-end;
+  // Alasan salinan dilewati (ditampilkan di halaman akhir).
+  ObsCopyNote: String;
 
 function IsProcessRunning(const ImageName: String): Boolean;
 var
@@ -144,60 +113,7 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
-function CanWriteTo(const Dir: String): Boolean;
-var
-  Probe: String;
-begin
-  Result := False;
-  if not DirExists(Dir) then
-    Exit;
-  Probe := AddBackslash(Dir) + '.obs-chat-hub-write-test';
-  if SaveStringToFile(Probe, 'x', False) then
-  begin
-    DeleteFile(Probe);
-    Result := True;
-  end;
-end;
-
-{ ---------- Halaman wizard: lokasi OBS ---------- }
-
-procedure InitializeWizard();
-begin
-  ObsPage := CreateInputDirPage(wpSelectTasks,
-    'Lokasi OBS Studio',
-    'Di mana OBS Studio terpasang?',
-    'Skrip peluncur akan disalin ke folder scripts OBS. Ubah folder jika OBS Anda terpasang di tempat lain, ' +
-    'atau kosongkan kolom untuk memakai folder cadangan.',
-    False, '');
-  ObsPage.Add('Folder instalasi OBS Studio (berisi bin\64bit\obs64.exe):');
-  ObsPage.Values[0] := DetectObsDir();
-end;
-
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := (PageID = ObsPage.ID) and (not WizardIsTaskSelected('obsscript'));
-end;
-
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if CurPageID = ObsPage.ID then
-  begin
-    if (Trim(ObsPage.Values[0]) <> '') and (not LooksLikeObs(ObsPage.Values[0])) then
-    begin
-      MsgBox('Folder itu bukan instalasi OBS Studio (bin\64bit\obs64.exe tidak ditemukan).' + NL +
-             'Pilih folder yang benar, atau kosongkan kolom untuk memakai folder cadangan.', mbError, MB_OK);
-      Result := False;
-      Exit;
-    end;
-    if IsProcessRunning('obs64.exe') then
-      MsgBox('OBS Studio sedang berjalan.' + NL +
-             'Skrip tetap disalin, tetapi tutup lalu buka OBS lagi sebelum menambahkan skrip di Tools > Scripts.',
-             mbInformation, MB_OK);
-  end;
-end;
-
-{ ---------- Tutup aplikasi lama sebelum menimpa file ---------- }
+// ---------- Tutup aplikasi lama sebelum menimpa file ----------
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -215,51 +131,75 @@ begin
   end;
 end;
 
-{ ---------- Salin skrip Lua ke folder scripts OBS ---------- }
+// ---------- Salin skrip Lua ke %APPDATA%\obs-studio\basic\scripts (opsional, aman dilewati) ----------
+// Skrip SELALU sudah ada di folder scripts di dalam folder aplikasi (bagian Files, tanpa Tasks).
+// Prosedur ini hanya salinan tambahan.
 
 procedure InstallObsScript();
 var
-  Src, Dest, Dir, Exe: String;
+  Src, Dest, ObsRoot, Dir, Exe: String;
   Raw: AnsiString;
   Content: String;
 begin
   ObsScriptTarget := '';
-  ObsFallbackUsed := False;
+  ObsCopyNote := '';
   if not WizardIsTaskSelected('obsscript') then
     Exit;
 
-  Src := ExpandConstant('{app}\obs-scripts\') + LauncherName;
-  if not LoadStringFromFile(Src, Raw) then
+  ObsRoot := ExpandConstant('{userappdata}\obs-studio');
+  if not DirExists(ObsRoot) then
+  begin
+    ObsCopyNote := 'Folder ' + ObsRoot + ' tidak ditemukan (OBS belum terpasang, versi portabel, atau di drive lain), ' +
+                   'jadi salinan ke OBS dilewati. Ini bukan kesalahan.';
     Exit;
+  end;
+
+  Src := ExpandConstant('{app}\scripts\') + LauncherName;
+  if not LoadStringFromFile(Src, Raw) then
+  begin
+    ObsCopyNote := 'File skrip tidak terbaca di ' + Src + ', jadi salinan ke OBS dilewati.';
+    Exit;
+  end;
   Content := String(Raw);
 
-  { Tanam path exe terpasang (garis miring biasa agar aman di string Lua). }
+  // OBS sedang berjalan: minta keputusan. Mode senyap tidak boleh bertanya, jadi dilewati.
+  if IsProcessRunning('obs64.exe') then
+  begin
+    if WizardSilent() then
+    begin
+      ObsCopyNote := 'OBS Studio sedang berjalan, jadi salinan ke OBS dilewati (mode senyap).';
+      Exit;
+    end;
+    if MsgBox('OBS Studio (obs64.exe) sedang berjalan.' + NL + NL +
+              'Menyalin skrip saat OBS terbuka aman, tetapi OBS baru memuatnya setelah ditutup lalu dibuka lagi.' + NL + NL +
+              'Ya = tetap salin ke OBS.' + NL +
+              'Tidak = lewati (skrip tetap ada di folder aplikasi).',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+    begin
+      ObsCopyNote := 'Salinan ke OBS dilewati atas pilihan Anda karena OBS sedang berjalan.';
+      Exit;
+    end;
+  end;
+
+  // Tanam path exe terpasang (garis miring biasa agar aman di string Lua).
   Exe := ExpandConstant('{app}\obs-chat-hub.exe');
   StringChangeEx(Exe, '\', '/', True);
   StringChangeEx(Content, ExeToken, Exe, True);
 
-  { Utama: folder scripts bawaan OBS. Butuh hak tulis (jalankan installer sebagai administrator). }
-  if LooksLikeObs(ObsPage.Values[0]) then
+  Dir := ObsRoot + '\basic\scripts';
+  if not ForceDirectories(Dir) then
   begin
-    Dir := AddBackslash(Trim(ObsPage.Values[0])) + 'data\obs-plugins\frontend-tools\scripts';
-    if CanWriteTo(Dir) then
-      ObsScriptTarget := Dir;
+    ObsCopyNote := 'Folder ' + Dir + ' tidak bisa dibuat, jadi salinan ke OBS dilewati.';
+    Exit;
   end;
-
-  { Cadangan: folder pengguna, selalu bisa ditulis. }
-  if ObsScriptTarget = '' then
-  begin
-    Dir := ExpandConstant('{userappdata}\obs-studio\scripts');
-    ForceDirectories(Dir);
-    ObsScriptTarget := Dir;
-    ObsFallbackUsed := True;
-  end;
-
-  Dest := AddBackslash(ObsScriptTarget) + LauncherName;
+  Dest := AddBackslash(Dir) + LauncherName;
   if SaveStringToFile(Dest, Content, False) then
-    RegWriteStringValue(HKA, RegKey, 'ObsScript', Dest)
+  begin
+    ObsScriptTarget := Dest;
+    RegWriteStringValue(HKA, RegKey, 'ObsScript', Dest);
+  end
   else
-    ObsScriptTarget := '';
+    ObsCopyNote := 'Gagal menulis ' + Dest + ', jadi salinan ke OBS dilewati.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -275,30 +215,43 @@ begin
   if CurPageID <> wpFinished then
     Exit;
   Info := NL + NL + 'Panel kontrol: http://127.0.0.1:3939/skin/' + NL +
-          'Folder data Anda: ' + ExpandConstant('{app}\data');
+          'Folder data Anda: ' + ExpandConstant('{app}\data') + NL + NL +
+          'Skrip Lua OBS (selalu terpasang):' + NL + ExpandConstant('{app}\scripts\') + LauncherName;
   if ObsScriptTarget <> '' then
-  begin
-    Info := Info + NL + NL + 'Skrip OBS disalin ke:' + NL + AddBackslash(ObsScriptTarget) + LauncherName +
-            NL + 'Di OBS: Tools > Scripts > tanda + > pilih file tersebut.';
-    if ObsFallbackUsed then
-      Info := Info + NL + '(Folder cadangan dipakai karena folder scripts OBS tidak bisa ditulis. ' +
-              'Jalankan installer sebagai administrator untuk menyalin ke folder OBS.)';
-  end
-  else if WizardIsTaskSelected('obsscript') then
-    Info := Info + NL + NL + 'Skrip OBS gagal disalin. File ada di: ' + ExpandConstant('{app}\obs-scripts');
+    Info := Info + NL + NL + 'Salinan untuk OBS:' + NL + ObsScriptTarget
+  else if ObsCopyNote <> '' then
+    Info := Info + NL + NL + 'Catatan: ' + ObsCopyNote;
+  Info := Info + NL + NL + 'Di OBS: Tools > Scripts > tanda + > pilih file skrip tersebut ' +
+          '(menyalin file saja belum mendaftarkannya di OBS). Atau pakai tombol "Copy Lua Script Path" di panel kontrol.';
   WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + Info;
 end;
 
-{ ---------- Uninstall: data pengguna dipertahankan kecuali Anda memilih menghapus ---------- }
+// ---------- Uninstall: data pengguna dipertahankan kecuali Anda memilih menghapus ----------
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Script: String;
+  Remove: Boolean;
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if RegQueryStringValue(HKA, RegKey, 'ObsScript', Script) and (Script <> '') then
-      DeleteFile(Script);
+    if RegQueryStringValue(HKA, RegKey, 'ObsScript', Script) and (Script <> '') and FileExists(Script) then
+    begin
+      Remove := True;
+      if IsProcessRunning('obs64.exe') then
+      begin
+        // OBS terbuka: bisa saja skrip sedang dimuat. Senyap = jangan hapus; interaktif = tanya (bawaan: biarkan).
+        if UninstallSilent then
+          Remove := False
+        else
+          Remove := MsgBox('OBS Studio (obs64.exe) sedang berjalan dan mungkin memakai skrip:' + NL + Script + NL + NL +
+                           'Ya = hapus file skrip itu sekarang.' + NL +
+                           'Tidak = biarkan (hapus sendiri nanti setelah OBS ditutup).',
+                           mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+      end;
+      if Remove then
+        DeleteFile(Script);
+    end;
     RegDeleteKeyIncludingSubkeys(HKA, RegKey);
   end;
   if CurUninstallStep = usPostUninstall then

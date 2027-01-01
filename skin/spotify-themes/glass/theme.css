@@ -1,0 +1,6 @@
+/* Skin "glass": kaca lebih tegas, blur lebih kuat, progres putih lembut. Menimpa now-playing.css. */
+.np { width: 440px; background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 22px;
+  -webkit-backdrop-filter: blur(22px) saturate(170%); backdrop-filter: blur(22px) saturate(170%);
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+.np-cover { border-radius: 16px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4); }
+.np-fill { background: linear-gradient(90deg, #ffffff, #cfe9ff); }

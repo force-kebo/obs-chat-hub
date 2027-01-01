@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::access::{self, Decision};
 use crate::cache::{Reason, SessionCache};
 use crate::config::{Config, ConfigStore};
-use crate::models::{AlertEvent, AlertKind, AlertSfx, ChatMessage, Platform, ViewersSnapshot, WsEvent};
+use crate::models::{AlertEvent, AlertKind, AlertSfx, ChatMessage, JoinEvent, Platform, ViewersSnapshot, WsEvent};
 use crate::soundboard::{self, Soundboard, TriggerResult};
 use crate::viewers::ViewerStats;
 
@@ -38,6 +38,33 @@ pub enum Inbound {
     Alert { alert: AlertEvent, supporter: Option<(Sender, Reason)> },
     /// Bukti supporter tanpa alert/chat (mis. penerima gift sub).
     Supporter { sender: Sender, reason: Reason },
+    /// Penonton bergabung. Dibuang bila `joins.enabled` mati atau pengguna masih cooldown.
+    Join { sender: Sender },
+}
+
+/// Batas cooldown per pengguna untuk event join. Peta dibatasi agar memori tidak tumbuh tanpa batas.
+#[derive(Default)]
+pub struct JoinGate {
+    last: HashMap<(Platform, String), Instant>,
+}
+
+const JOIN_GATE_MAX: usize = 4096;
+
+impl JoinGate {
+    pub fn allow(&mut self, platform: Platform, key: &str, now: Instant, cooldown: Duration) -> bool {
+        let k = (platform, key.to_string());
+        if self.last.get(&k).is_some_and(|t| now.saturating_duration_since(*t) < cooldown) {
+            return false;
+        }
+        if self.last.len() >= JOIN_GATE_MAX {
+            self.last.retain(|_, t| now.saturating_duration_since(*t) < cooldown);
+            if self.last.len() >= JOIN_GATE_MAX {
+                self.last.clear();
+            }
+        }
+        self.last.insert(k, now);
+        true
+    }
 }
 
 struct HubInner {
@@ -50,6 +77,7 @@ struct HubInner {
     last_viewers: Mutex<Option<ViewersSnapshot>>,
     /// Waktu suara alert terakhir per jenis (untuk cooldown).
     alert_sound_last: Mutex<HashMap<&'static str, Instant>>,
+    join_gate: Mutex<JoinGate>,
 }
 
 #[derive(Clone)]
@@ -75,6 +103,7 @@ impl Hub {
                 viewers: ViewerStats::new(),
                 last_viewers: Mutex::new(None),
                 alert_sound_last: Mutex::new(HashMap::new()),
+                join_gate: Mutex::new(JoinGate::default()),
             }),
         }
     }
@@ -147,6 +176,22 @@ impl Hub {
         match event {
             Inbound::Supporter { sender, reason } => {
                 h.cache.mark(sender.platform, &sender.key, &sender.name, reason);
+            }
+            Inbound::Join { sender } => {
+                let cfg = h.config.get();
+                if !cfg.joins.enabled {
+                    return;
+                }
+                let cooldown = Duration::from_secs(cfg.joins.cooldown_secs);
+                let ok = h.join_gate.lock().unwrap_or_else(|e| e.into_inner()).allow(
+                    sender.platform,
+                    &sender.key,
+                    Instant::now(),
+                    cooldown,
+                );
+                if ok {
+                    self.emit(WsEvent::Join(JoinEvent::new(sender.platform, sender.name)));
+                }
             }
             Inbound::Alert { alert, supporter } => {
                 if let Some((s, reason)) = supporter {
@@ -261,6 +306,53 @@ mod tests {
             msg: ChatMessage::new(p, None, user, text, None),
             sender: Sender { platform: p, key: user.into(), name: user.into(), owner: false, moderator: false, flag: None },
         }
+    }
+
+    fn join_in(p: Platform, user: &str) -> Inbound {
+        Inbound::Join { sender: Sender { platform: p, key: user.into(), name: user.into(), owner: false, moderator: false, flag: None } }
+    }
+
+    fn drain_joins(rx: &mut broadcast::Receiver<WsEvent>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let WsEvent::Join(j) = ev {
+                out.push(j.username);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn join_gate_enforces_cooldown_per_user_and_stays_bounded() {
+        let mut g = JoinGate::default();
+        let t0 = Instant::now();
+        let cd = Duration::from_secs(60);
+        assert!(g.allow(Platform::Tiktok, "a", t0, cd));
+        assert!(!g.allow(Platform::Tiktok, "a", t0 + Duration::from_secs(59), cd));
+        assert!(g.allow(Platform::Tiktok, "b", t0, cd));
+        assert!(g.allow(Platform::Youtube, "a", t0, cd));
+        assert!(g.allow(Platform::Tiktok, "a", t0 + Duration::from_secs(61), cd));
+        for i in 0..(JOIN_GATE_MAX * 2) {
+            g.allow(Platform::Tiktok, &format!("u{i}"), t0, cd);
+        }
+        assert!(g.last.len() <= JOIN_GATE_MAX);
+    }
+
+    #[tokio::test]
+    async fn join_can_be_turned_off() {
+        let mut r = rig(|c| c.joins.enabled = false);
+        r.hub.ingest(join_in(Platform::Tiktok, "ani"));
+        assert!(drain_joins(&mut r.rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn join_emits_once_per_cooldown_when_enabled() {
+        let mut r = rig(|_| {});
+        r.hub.ingest(join_in(Platform::Tiktok, "ani"));
+        r.hub.ingest(join_in(Platform::Tiktok, "ani"));
+        r.hub.ingest(join_in(Platform::Tiktok, "budi"));
+        assert_eq!(drain_joins(&mut r.rx), vec!["ani".to_string(), "budi".to_string()]);
+        assert!(r._log_rx.try_recv().is_err(), "join tidak boleh masuk log chat");
     }
 
     async fn next_sfx(rx: &mut broadcast::Receiver<WsEvent>, ms: u64) -> Option<WsEvent> {
